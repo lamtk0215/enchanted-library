@@ -3,7 +3,7 @@ import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
 import { t, getLang, setLang, toggleLang } from './i18n.js';
 import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel, findCategoryByCodeOrName } from './categories.js';
 import { createBookWithCopy, updateBook, permanentlyDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
-import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress } from './copies.js';
+import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress, getLocationLabel, getPlatformLabel } from './copies.js';
 import { addNote, deleteNote, getNotesForBook } from './notes.js';
 import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation } from './reading.js';
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
@@ -996,13 +996,13 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           <div class="field" id="bf-location-wrap">
             <label>${esc(t('book.location'))}</label>
             <select class="select" name="copyLocation">
-              ${locations.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}
+              ${locations.map((l) => `<option value="${esc(l)}">${esc(getLocationLabel(l, lang))}</option>`).join('')}
             </select>
           </div>
           <div class="field" id="bf-platform-wrap" hidden>
             <label>${esc(t('book.platform'))}</label>
             <select class="select" name="copyPlatform">
-              ${platforms.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+              ${platforms.map((p) => `<option value="${esc(p)}">${esc(getPlatformLabel(p, lang))}</option>`).join('')}
             </select>
           </div>
           <div class="field">
@@ -1189,6 +1189,10 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
 
 async function openCopyFormModal(bookId, copy = null) {
   const [locations, platforms] = await Promise.all([getAvailableLocations(), getAvailablePlatforms()]);
+  const lang = getLang();
+  const initialLoc = copy?.location || (copy?.isBorrowed ? 'Lent out' : 'Study');
+  const isInitiallyLent = initialLoc === 'Lent out';
+
   openModal(
     copy ? t('app.edit') : t('library.addCopy'),
     `
@@ -1227,14 +1231,11 @@ async function openCopyFormModal(bookId, copy = null) {
         <div id="copy-physical-fields" class="stack-md" ${copy?.format === 'digital' ? 'hidden' : ''}>
           <div class="field">
             <label>${esc(t('book.location'))}</label>
-            <select class="select" name="location">
-              ${locations.map((l) => `<option value="${esc(l)}" ${copy?.location === l ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+            <select class="select" name="location" id="copy-location-select">
+              ${locations.map((l) => `<option value="${esc(l)}" ${initialLoc === l ? 'selected' : ''}>${esc(getLocationLabel(l, lang))}</option>`).join('')}
             </select>
           </div>
-          <div class="field">
-            <label><input type="checkbox" name="isBorrowed" ${copy?.isBorrowed ? 'checked' : ''} /> ${esc(t('book.borrowed'))}</label>
-          </div>
-          <div class="grid-2">
+          <div id="copy-lent-fields" class="grid-2" ${isInitiallyLent ? '' : 'hidden'}>
             <div class="field">
               <label>${esc(t('book.borrower'))}</label>
               <input class="input" name="borrower" value="${esc(copy?.borrower || '')}" />
@@ -1249,7 +1250,7 @@ async function openCopyFormModal(bookId, copy = null) {
           <div class="field">
             <label>${esc(t('book.platform'))}</label>
             <select class="select" name="platform">
-              ${platforms.map((p) => `<option value="${esc(p)}" ${copy?.platform === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+              ${platforms.map((p) => `<option value="${esc(p)}" ${copy?.platform === p ? 'selected' : ''}>${esc(getPlatformLabel(p, lang))}</option>`).join('')}
             </select>
           </div>
           <div class="field">
@@ -1265,28 +1266,39 @@ async function openCopyFormModal(bookId, copy = null) {
     `,
     (body) => {
       const fmtSel = body.querySelector('#copy-format-select');
+      const locSel = body.querySelector('#copy-location-select');
       const physFields = body.querySelector('#copy-physical-fields');
       const digFields = body.querySelector('#copy-digital-fields');
-      fmtSel?.addEventListener('change', () => {
-        const isDig = fmtSel.value === 'digital';
+      const lentFields = body.querySelector('#copy-lent-fields');
+
+      const syncCopyFields = () => {
+        const isDig = fmtSel?.value === 'digital';
         if (physFields) physFields.hidden = isDig;
         if (digFields) digFields.hidden = !isDig;
-      });
+        if (lentFields) lentFields.hidden = isDig || locSel?.value !== 'Lent out';
+      };
+
+      fmtSel?.addEventListener('change', syncCopyFields);
+      locSel?.addEventListener('change', syncCopyFields);
+      syncCopyFields();
+
       body.querySelector('#btn-cancel-copy')?.addEventListener('click', () => openBookDetailModal(bookId));
       body.querySelector('#copy-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
+        const location = fd.get('location');
+        const isBorrowed = fd.get('format') !== 'digital' && location === 'Lent out';
         const payload = {
           format: fd.get('format'),
           status: fd.get('status'),
           currentPage: Number(fd.get('currentPage')) || 0,
           totalPages: Number(fd.get('totalPages')) || 0,
           rating: fd.get('rating') ? Number(fd.get('rating')) : null,
-          location: fd.get('location'),
+          location,
           platform: fd.get('platform'),
-          isBorrowed: fd.get('isBorrowed') === 'on',
-          borrower: fd.get('borrower'),
-          expectedReturnDate: fd.get('expectedReturnDate') || null,
+          isBorrowed,
+          borrower: isBorrowed ? fd.get('borrower') : '',
+          expectedReturnDate: isBorrowed ? (fd.get('expectedReturnDate') || null) : null,
           digitalUrl: fd.get('digitalUrl')
         };
         try {

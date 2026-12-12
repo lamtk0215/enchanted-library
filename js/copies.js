@@ -17,6 +17,32 @@ export const DEFAULT_PLATFORMS = [
   'Other'
 ];
 
+const LOCATION_LABELS_ZH = {
+  'Bedroom bookshelf': '睡房書架',
+  'Bedside table': '床頭櫃',
+  'Living room': '客廳',
+  Study: '書房',
+  Storage: '儲物室',
+  'Lent out': '已借出'
+};
+
+const PLATFORM_LABELS_ZH = {
+  'WeRead / 微信讀書': '微信讀書',
+  Other: '其他'
+};
+
+export function getLocationLabel(loc, lang = 'zh-HK') {
+  if (!loc) return '—';
+  if (lang === 'zh-HK' && LOCATION_LABELS_ZH[loc]) return LOCATION_LABELS_ZH[loc];
+  return loc;
+}
+
+export function getPlatformLabel(platform, lang = 'zh-HK') {
+  if (!platform) return '—';
+  if (lang === 'zh-HK' && PLATFORM_LABELS_ZH[platform]) return PLATFORM_LABELS_ZH[platform];
+  return platform;
+}
+
 export function calculateProgress(currentPage, totalPages) {
   const total = Number(totalPages) || 0;
   const current = Number(currentPage) || 0;

@@ -249,6 +249,12 @@ a {
   gap: 10px;
 }
 
+.grid-2 > *,
+.grid-3 > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .stack-sm {
   display: flex;
   flex-direction: column;

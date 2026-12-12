@@ -131,6 +131,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .field label {
@@ -143,6 +145,8 @@
 .select,
 .textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: var(--touch-min);
   padding: 10px 12px;
   border-radius: var(--radius-sm);
@@ -150,6 +154,16 @@
   background: rgba(27, 20, 16, 0.78);
   color: var(--text-primary);
   outline: none;
+  box-sizing: border-box;
+}
+
+input[type="date"].input {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .textarea {
@@ -433,6 +447,7 @@
   max-width: 640px;
   max-height: 90dvh;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--bg-wood-panel);
   border: 1px solid var(--border-brass-strong);
   border-radius: var(--radius-lg);
