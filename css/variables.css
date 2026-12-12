@@ -1,0 +1,71 @@
+:root {
+  /* Core Palette — Dark Academia × Enchanted Library × Steampunk */
+  --walnut-deep: #1B1410;
+  --walnut-mid: #261C16;
+  --leather-dark: #35251B;
+  --leather-light: #4A3426;
+  --parchment: #EFE4CE;
+  --parchment-dim: #DFD0B2;
+  --parchment-ink: #241911;
+  --parchment-muted: #5C4938;
+  --brass-gold: #C59B27;
+  --brass-bright: #E2BE58;
+  --brass-dark: #8C6B16;
+  --candle-amber: #FFA726;
+  --olive-muted: #66704A;
+  --olive-light: #889464;
+  --crimson-wax: #8B2626;
+  --crimson-wax-hi: #A93232;
+  --danger: #C94A38;
+  --success: #7A9454;
+
+  /* Surfaces & Borders */
+  --bg-app: var(--walnut-deep);
+  --bg-surface: var(--leather-dark);
+  --bg-surface-elevated: #402D21;
+  --bg-card-parchment: linear-gradient(160deg, #F4EAD6 0%, #EFE4CE 55%, #E3D3B5 100%);
+  --bg-wood-panel: linear-gradient(180deg, #3A291E 0%, #2B1E16 100%);
+  --border-brass: rgba(197, 155, 39, 0.38);
+  --border-brass-strong: rgba(197, 155, 39, 0.72);
+  --border-subtle: rgba(239, 228, 206, 0.12);
+
+  /* Text Colors */
+  --text-primary: #F5ECDA;
+  --text-secondary: #CFC0A6;
+  --text-muted: #9E8D75;
+  --text-on-parchment: var(--parchment-ink);
+  --text-on-brass: #1B1410;
+
+  /* Typography */
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, 'Songti TC', 'PMingLiU', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang HK', 'Hiragino Sans CNS', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Sizing & Spacing */
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --touch-min: 44px;
+  --nav-height: 68px;
+  --header-height: 58px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  /* Shadows */
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-parchment: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(138, 105, 20, 0.28);
+  --shadow-wax: 0 8px 22px rgba(0, 0, 0, 0.55), 0 0 14px rgba(255, 167, 38, 0.22);
+  --shadow-candle: 0 0 24px rgba(255, 167, 38, 0.16);
+
+  /* Z-index layers */
+  --z-dust: 1;
+  --z-content: 10;
+  --z-header: 30;
+  --z-nav: 40;
+  --z-fab: 45;
+  --z-modal: 60;
+  --z-toast: 80;
+}

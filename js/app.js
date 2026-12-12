@@ -1,0 +1,1730 @@
+import { initDatabase, db, todayDateStr } from './database.js';
+import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
+import { t, getLang, setLang, toggleLang } from './i18n.js';
+import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel } from './categories.js';
+import { createBookWithCopy, updateBook, softDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
+import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress } from './copies.js';
+import { addNote, deleteNote, getNotesForBook } from './notes.js';
+import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation } from './reading.js';
+import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
+import { searchLibrary } from './search.js';
+import { saveBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl } from './images.js';
+import { recognizeBookCover } from './gemini.js';
+import { isBarcodeDetectorSupported, isValidIsbn, startIsbnScanner } from './barcode.js';
+import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
+import { evaluateAchievements } from './achievements.js';
+import {
+  getAllSettings,
+  setSetting,
+  getGeminiApiKey,
+  setGeminiApiKey,
+  removeGeminiApiKey,
+  getAvailableLocations,
+  getAvailablePlatforms,
+  applyMotionPreferences,
+  getStorageEstimate,
+  requestPersistentStorage
+} from './settings.js';
+import {
+  triggerBackupDownload,
+  inspectBackupText,
+  decryptBackupEnvelope,
+  summarizeBackupPayload,
+  restoreBackupPayload
+} from './backup.js';
+
+const APP_VERSION = '1.0.0';
+
+const state = {
+  libraryFormat: 'all',
+  libraryQuery: '',
+  libraryStatus: 'all',
+  libraryCategory: 'all',
+  librarySort: 'newest',
+  libraryView: 'grid',
+  libraryShowTrash: false,
+  dailyRec: null
+};
+
+let activeBarcodeStop = null;
+let thumbObserver = null;
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<span>${esc(message)}</span>`;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+function openModal(title, bodyHtml, onMount) {
+  const backdrop = document.getElementById('modal-backdrop');
+  document.getElementById('modal-title').textContent = title;
+  const body = document.getElementById('modal-body');
+  body.innerHTML = bodyHtml;
+  backdrop.hidden = false;
+  if (onMount) onMount(body);
+}
+
+function closeModal() {
+  if (activeBarcodeStop) {
+    activeBarcodeStop();
+    activeBarcodeStop = null;
+  }
+  const backdrop = document.getElementById('modal-backdrop');
+  backdrop.hidden = true;
+  document.getElementById('modal-body').innerHTML = '';
+}
+
+function updateChromeText() {
+  document.getElementById('brand-title').textContent = t('app.title');
+  document.getElementById('brand-tagline').textContent = t('app.tagline');
+  document.getElementById('wax-seal-label').textContent = t('app.waxSeal');
+  document.getElementById('offline-indicator').textContent = `● ${t('app.offline')}`;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+}
+
+function updateOfflineBanner() {
+  const pill = document.getElementById('offline-indicator');
+  pill.hidden = navigator.onLine !== false;
+}
+
+function attachLazyThumbnails(container) {
+  if (thumbObserver) thumbObserver.disconnect();
+  const imgs = container.querySelectorAll('img[data-thumb-id]');
+  if (!imgs.length) return;
+
+  const loadImg = async (img) => {
+    const id = img.dataset.thumbId;
+    if (!id || img.dataset.loaded) return;
+    img.dataset.loaded = '1';
+    const url = await getThumbnailUrl(id);
+    if (url) img.src = url;
+  };
+
+  if ('IntersectionObserver' in window) {
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            loadImg(entry.target);
+            thumbObserver.unobserve(entry.target);
+          }
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    imgs.forEach((img) => thumbObserver.observe(img));
+  } else {
+    imgs.forEach(loadImg);
+  }
+}
+
+/* =========================================================
+   VIEW 1: THE LOBBY
+   ========================================================= */
+async function renderLobby(main) {
+  const [stats, recentLogs, achResult] = await Promise.all([
+    computeReadingStats(),
+    getRecentReadingLogs(5),
+    evaluateAchievements()
+  ]);
+
+  if (!state.dailyRec) {
+    state.dailyRec = await getDailyRecommendation();
+  }
+  const rec = state.dailyRec;
+  const lang = getLang();
+
+  const recentBooksMap = new Map();
+  for (const log of recentLogs) {
+    if (!recentBooksMap.has(log.bookId)) {
+      const b = await getBookById(log.bookId);
+      if (b) recentBooksMap.set(log.bookId, b);
+    }
+  }
+
+  main.innerHTML = `
+    <section class="view-section">
+      <!-- Owl Librarian Hero -->
+      <div class="wood-panel">
+        <div class="owl-stage" id="owl-stage" data-state="idle">
+          ${createOwlSvgMarkup()}
+        </div>
+        <div style="text-align:center;" class="stack-sm">
+          <h2>${esc(t('lobby.welcome'))}</h2>
+          <p style="font-size:0.88rem;color:var(--text-secondary);">${esc(t('lobby.owlSubtitle'))}</p>
+          <div style="margin-top:4px;">
+            <button type="button" class="btn btn-brass" id="btn-ask-owl">${esc(t('lobby.askOwl'))}</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Search -->
+      <div class="search-input-wrap">
+        <span class="search-icon" aria-hidden="true">🔍</span>
+        <input type="search" class="input" id="lobby-quick-search" placeholder="${esc(t('lobby.quickSearch'))}" />
+      </div>
+
+      <!-- Daily Recommendation Parchment Card -->
+      <div class="parchment-card" id="daily-rec-card">
+        <div class="row-between" style="margin-bottom:8px;">
+          <h3 style="color:var(--parchment-ink);">📜 ${esc(t('lobby.dailyRec'))}</h3>
+        </div>
+        ${
+          rec
+            ? `
+          <div style="display:grid;grid-template-columns:68px 1fr;gap:12px;align-items:start;">
+            <div class="book-cover-box" style="width:68px;border-radius:6px;">
+              ${
+                rec.book.coverImageId
+                  ? `<img data-thumb-id="${esc(rec.book.coverImageId)}" alt="${esc(rec.book.title)}" />`
+                  : `<div class="book-spine-placeholder"><span class="spine-title">${esc(rec.book.title)}</span></div>`
+              }
+            </div>
+            <div class="stack-sm">
+              <div style="font-family:var(--font-serif);font-weight:700;font-size:1.05rem;">${esc(rec.book.title)}</div>
+              <div class="muted" style="font-size:0.84rem;">${esc((rec.book.authors || []).join(', ') || '—')}</div>
+              <div style="font-size:0.82rem;">📍 ${esc(rec.copy.format === 'physical' ? rec.copy.location : rec.copy.platform)}</div>
+              <div class="brass-progress"><div class="brass-progress-fill" style="width:${calculateProgress(rec.copy.currentPage, rec.copy.totalPages)}%;"></div></div>
+              <p class="muted" style="font-size:0.82rem;">${esc(t(`recReasons.${rec.reasonKey}`))}</p>
+              <div>
+                <button type="button" class="btn btn-wax btn-sm" id="btn-open-rec" data-book-id="${esc(rec.book.id)}">${esc(t('lobby.openBook'))}</button>
+              </div>
+            </div>
+          </div>
+        `
+            : `<p class="muted">${esc(t('lobby.noRec'))}</p>`
+        }
+      </div>
+
+      <!-- Collection Summary Tiles -->
+      <div class="grid-3">
+        <div class="stat-tile"><span class="stat-value">${stats.totalBooks}</span><span class="stat-label">${esc(t('lobby.totalBooks'))}</span></div>
+        <div class="stat-tile"><span class="stat-value">${stats.physicalCount}</span><span class="stat-label">${esc(t('lobby.physicalBooks'))}</span></div>
+        <div class="stat-tile"><span class="stat-value">${stats.digitalCount}</span><span class="stat-label">${esc(t('lobby.digitalBooks'))}</span></div>
+        <div class="stat-tile"><span class="stat-value">${stats.readingCount}</span><span class="stat-label">${esc(t('lobby.readingNow'))}</span></div>
+        <div class="stat-tile"><span class="stat-value">${stats.completedCount}</span><span class="stat-label">${esc(t('lobby.completed'))}</span></div>
+        <div class="stat-tile"><span class="stat-value">${stats.unreadCount}</span><span class="stat-label">${esc(t('lobby.unread'))}</span></div>
+      </div>
+
+      <!-- Reading Statistics -->
+      <div class="wood-panel">
+        <div class="section-heading"><h3>📊 ${esc(t('lobby.readingStats'))}</h3></div>
+        <div class="grid-2">
+          <div class="stat-tile"><span class="stat-value">${stats.pagesThisMonth}</span><span class="stat-label">${esc(t('lobby.pagesThisMonth'))}</span></div>
+          <div class="stat-tile"><span class="stat-value">${stats.pagesThisYear}</span><span class="stat-label">${esc(t('lobby.pagesThisYear'))}</span></div>
+          <div class="stat-tile"><span class="stat-value">${stats.streakDays}</span><span class="stat-label">${esc(t('lobby.streakDays'))}</span></div>
+          <div class="stat-tile"><span class="stat-value">${stats.averageRating ?? '—'}</span><span class="stat-label">${esc(t('lobby.avgRating'))}</span></div>
+        </div>
+        <div style="margin-top:10px;font-size:0.86rem;color:var(--text-secondary);">
+          ${esc(t('lobby.favCategory'))}: <strong style="color:var(--brass-bright);">${esc(stats.favCategory ? getCategoryLabel(stats.favCategory, lang) : t('app.none'))}</strong>
+        </div>
+      </div>
+
+      <!-- Recent Reading Activity -->
+      <div class="wood-panel">
+        <div class="section-heading"><h3>🕯️ ${esc(t('lobby.recentActivity'))}</h3></div>
+        ${
+          recentLogs.length
+            ? `<div class="stack-sm">
+                ${recentLogs
+                  .map((log) => {
+                    const b = recentBooksMap.get(log.bookId);
+                    return `
+                    <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--border-subtle);">
+                      <div style="min-width:0;">
+                        <div style="font-weight:600;font-size:0.92rem;">${esc(b ? b.title : 'Book')}</div>
+                        <div style="font-size:0.78rem;color:var(--text-muted);">${esc(log.date)} · +${log.pagesRead} pp${log.durationMinutes ? ` · ${log.durationMinutes} min` : ''}</div>
+                      </div>
+                      ${b ? `<button type="button" class="btn btn-secondary btn-sm" data-open-book="${esc(b.id)}">${esc(t('lobby.openBook'))}</button>` : ''}
+                    </div>`;
+                  })
+                  .join('')}
+              </div>`
+            : `<p style="font-size:0.88rem;color:var(--text-muted);">${esc(t('lobby.noActivity'))}</p>`
+        }
+      </div>
+
+      <!-- Forgotten Books -->
+      <div class="wood-panel">
+        <div class="section-heading"><h3>🕸️ ${esc(t('lobby.forgottenBooks'))}</h3></div>
+        ${
+          stats.forgottenBooks.length
+            ? `<div class="stack-sm">
+                ${stats.forgottenBooks
+                  .slice(0, 5)
+                  .map(
+                    ({ book, copy }) => `
+                    <div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border-subtle);">
+                      <div>
+                        <div style="font-weight:600;font-size:0.9rem;">${esc(book.title)}</div>
+                        <div style="font-size:0.78rem;color:var(--text-muted);">${esc(copy.lastReadDate || copy.createdAt.slice(0, 10))}</div>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-sm" data-open-book="${esc(book.id)}">${esc(t('lobby.openBook'))}</button>
+                    </div>`
+                  )
+                  .join('')}
+              </div>`
+            : `<p style="font-size:0.88rem;color:var(--text-muted);">${esc(t('lobby.noForgotten'))}</p>`
+        }
+      </div>
+
+      <!-- Brass Achievements -->
+      <div class="wood-panel">
+        <div class="section-heading"><h3>🏅 ${esc(t('lobby.achievements'))}</h3></div>
+        <div class="badge-grid">
+          ${achResult.all
+            .map(
+              (a) => `
+            <div class="brass-badge ${a.unlocked ? 'unlocked' : 'locked'}">
+              <div class="badge-medal" aria-hidden="true">${a.icon}</div>
+              <div style="min-width:0;">
+                <div style="font-weight:600;font-size:0.84rem;">${esc(lang === 'zh-HK' ? a.titleZh : a.titleEn)}</div>
+                <div style="font-size:0.72rem;color:var(--text-muted);">${esc(lang === 'zh-HK' ? a.descZh : a.descEn)}</div>
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    </section>
+  `;
+
+  attachLazyThumbnails(main);
+
+  main.querySelector('#lobby-quick-search')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.libraryQuery = e.target.value.trim();
+      navigate('library');
+    }
+  });
+
+  main.querySelector('#btn-open-rec')?.addEventListener('click', (e) => {
+    openBookDetailModal(e.currentTarget.dataset.bookId);
+  });
+
+  main.querySelectorAll('[data-open-book]').forEach((btn) => {
+    btn.addEventListener('click', () => openBookDetailModal(btn.dataset.openBook));
+  });
+
+  main.querySelector('#btn-ask-owl')?.addEventListener('click', async () => {
+    const stageEl = main.querySelector('#owl-stage');
+    const nextRec = await getDailyRecommendation({ forceRandom: true });
+    playOwlDeliverySequence(stageEl, () => {
+      state.dailyRec = nextRec;
+      renderCurrentRoute();
+    });
+  });
+}
+
+/* =========================================================
+   VIEW 2: MY LIBRARY
+   ========================================================= */
+async function renderLibrary(main) {
+  const [items, categories] = await Promise.all([
+    searchLibrary({
+      query: state.libraryQuery,
+      format: state.libraryFormat,
+      status: state.libraryStatus,
+      categoryId: state.libraryCategory,
+      sortBy: state.librarySort,
+      includeDeleted: state.libraryShowTrash
+    }),
+    getMainCategories()
+  ]);
+
+  const lang = getLang();
+
+  main.innerHTML = `
+    <section class="view-section">
+      <div class="row-between">
+        <h2>🏛️ ${esc(t('library.title'))}</h2>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-view">
+            ${state.libraryView === 'grid' ? `☰ ${esc(t('library.listView'))}` : `⊞ ${esc(t('library.gridView'))}`}
+          </button>
+          <button type="button" class="btn ${state.libraryShowTrash ? 'btn-danger' : 'btn-secondary'} btn-sm" id="btn-toggle-trash">
+            🗑️ ${esc(t('library.showTrash'))}
+          </button>
+        </div>
+      </div>
+
+      <!-- Format Filter -->
+      <div class="segmented" role="tablist">
+        <button type="button" class="${state.libraryFormat === 'all' ? 'active' : ''}" data-format="all">${esc(t('library.allFormats'))}</button>
+        <button type="button" class="${state.libraryFormat === 'physical' ? 'active' : ''}" data-format="physical">📕 ${esc(t('library.physical'))}</button>
+        <button type="button" class="${state.libraryFormat === 'digital' ? 'active' : ''}" data-format="digital">📱 ${esc(t('library.digital'))}</button>
+      </div>
+
+      <!-- Sticky Search & Filters -->
+      <div class="search-bar stack-sm">
+        <div class="search-input-wrap">
+          <span class="search-icon" aria-hidden="true">🔍</span>
+          <input type="search" class="input" id="lib-search-input" value="${esc(state.libraryQuery)}" placeholder="${esc(t('library.searchPlaceholder'))}" />
+        </div>
+        <div class="grid-3">
+          <select class="select" id="lib-filter-status" aria-label="${esc(t('library.filterStatus'))}">
+            <option value="all">${esc(t('library.filterStatus'))}: ${esc(t('app.all'))}</option>
+            <option value="unread" ${state.libraryStatus === 'unread' ? 'selected' : ''}>${esc(t('book.unread'))}</option>
+            <option value="reading" ${state.libraryStatus === 'reading' ? 'selected' : ''}>${esc(t('book.reading'))}</option>
+            <option value="completed" ${state.libraryStatus === 'completed' ? 'selected' : ''}>${esc(t('book.completed'))}</option>
+          </select>
+          <select class="select" id="lib-filter-cat" aria-label="${esc(t('library.filterCategory'))}">
+            <option value="all">${esc(t('library.filterCategory'))}: ${esc(t('app.all'))}</option>
+            ${categories
+              .map(
+                (c) => `<option value="${esc(c.id)}" ${state.libraryCategory === c.id ? 'selected' : ''}>${esc(getCategoryLabel(c, lang))}</option>`
+              )
+              .join('')}
+          </select>
+          <select class="select" id="lib-sort" aria-label="Sort">
+            <option value="newest" ${state.librarySort === 'newest' ? 'selected' : ''}>${esc(t('library.sortNewest'))}</option>
+            <option value="title" ${state.librarySort === 'title' ? 'selected' : ''}>${esc(t('library.sortTitle'))}</option>
+            <option value="author" ${state.librarySort === 'author' ? 'selected' : ''}>${esc(t('library.sortAuthor'))}</option>
+            <option value="rating" ${state.librarySort === 'rating' ? 'selected' : ''}>${esc(t('library.sortRating'))}</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Results -->
+      ${
+        items.length === 0
+          ? `<div class="empty-state"><div class="empty-icon">📚</div><p>${esc(t('library.empty'))}</p></div>`
+          : state.libraryView === 'grid'
+          ? `<div class="book-grid">
+              ${items
+                .map(({ book, copies }) => {
+                  const primary = copies[0];
+                  const prog = primary ? calculateProgress(primary.currentPage, primary.totalPages) : 0;
+                  return `
+                  <button type="button" class="book-card" data-book-id="${esc(book.id)}">
+                    <div class="book-cover-box">
+                      ${
+                        book.coverImageId
+                          ? `<img data-thumb-id="${esc(book.coverImageId)}" alt="${esc(book.title)}" loading="lazy" />`
+                          : `<div class="book-spine-placeholder">
+                              <span class="spine-title">${esc(book.title)}</span>
+                              <span style="font-size:0.7rem;color:var(--brass-bright);">${esc((book.authors || [])[0] || '')}</span>
+                            </div>`
+                      }
+                    </div>
+                    <div class="book-card-body">
+                      <div class="book-title">${esc(book.title)}</div>
+                      <div class="book-author">${esc((book.authors || []).join(', ') || '—')}</div>
+                      <div class="row-wrap">
+                        <span class="chip">${esc(t('library.copiesCount', { n: copies.length }))}</span>
+                        ${primary ? `<span class="chip chip-olive">${esc(t(`book.${primary.status}`))}</span>` : ''}
+                      </div>
+                      ${primary && primary.totalPages > 0 ? `<div class="brass-progress"><div class="brass-progress-fill" style="width:${prog}%;"></div></div>` : ''}
+                    </div>
+                  </button>`;
+                })
+                .join('')}
+            </div>`
+          : `<div class="book-list">
+              ${items
+                .map(({ book, copies, category }) => {
+                  const primary = copies[0];
+                  return `
+                  <button type="button" class="book-list-item" data-book-id="${esc(book.id)}">
+                    <div class="book-cover-box">
+                      ${
+                        book.coverImageId
+                          ? `<img data-thumb-id="${esc(book.coverImageId)}" alt="${esc(book.title)}" loading="lazy" />`
+                          : `<div class="book-spine-placeholder"><span class="spine-title" style="font-size:0.7rem;">${esc(book.title)}</span></div>`
+                      }
+                    </div>
+                    <div class="stack-sm" style="min-width:0;">
+                      <div class="book-title">${esc(book.title)}</div>
+                      <div class="book-author">${esc((book.authors || []).join(', ') || '—')}</div>
+                      <div class="row-wrap">
+                        ${category ? `<span class="chip">${esc(getCategoryLabel(category, lang))}</span>` : ''}
+                        <span class="chip">${esc(t('library.copiesCount', { n: copies.length }))}</span>
+                        ${primary ? `<span class="chip chip-amber">${esc(primary.format === 'physical' ? primary.location : primary.platform)}</span>` : ''}
+                      </div>
+                    </div>
+                  </button>`;
+                })
+                .join('')}
+            </div>`
+      }
+    </section>
+  `;
+
+  attachLazyThumbnails(main);
+
+  main.querySelectorAll('[data-format]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.libraryFormat = btn.dataset.format;
+      renderLibrary(main);
+    });
+  });
+
+  main.querySelector('#btn-toggle-view')?.addEventListener('click', () => {
+    state.libraryView = state.libraryView === 'grid' ? 'list' : 'grid';
+    renderLibrary(main);
+  });
+
+  main.querySelector('#btn-toggle-trash')?.addEventListener('click', () => {
+    state.libraryShowTrash = !state.libraryShowTrash;
+    renderLibrary(main);
+  });
+
+  let searchTimer;
+  main.querySelector('#lib-search-input')?.addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.libraryQuery = e.target.value;
+      renderLibrary(main);
+    }, 180);
+  });
+
+  main.querySelector('#lib-filter-status')?.addEventListener('change', (e) => {
+    state.libraryStatus = e.target.value;
+    renderLibrary(main);
+  });
+
+  main.querySelector('#lib-filter-cat')?.addEventListener('change', (e) => {
+    state.libraryCategory = e.target.value;
+    renderLibrary(main);
+  });
+
+  main.querySelector('#lib-sort')?.addEventListener('change', (e) => {
+    state.librarySort = e.target.value;
+    renderLibrary(main);
+  });
+
+  main.querySelectorAll('[data-book-id]').forEach((el) => {
+    el.addEventListener('click', () => openBookDetailModal(el.dataset.bookId));
+  });
+}
+
+/* =========================================================
+   BOOK DETAIL MODAL (COPIES, JOURNAL, NOTES, EDIT, DELETE)
+   ========================================================= */
+async function openBookDetailModal(bookId) {
+  const [book, copies, notes, logs, categories] = await Promise.all([
+    getBookById(bookId),
+    getCopiesForBook(bookId, { includeDeleted: false }),
+    getNotesForBook(bookId),
+    getLogsForBook(bookId),
+    getAllCategories()
+  ]);
+  if (!book) return;
+
+  const cat = categories.find((c) => c.id === book.categoryId);
+  const coverUrl = book.coverImageId ? await getFullCoverUrl(book.coverImageId) : null;
+
+  openModal(
+    book.title,
+    `
+      <div class="stack-md">
+        ${book.deletedAt ? `<div class="notice-box danger">${esc(t('library.deletedNotice'))}</div>` : ''}
+        ${book.needsReview ? `<div class="notice-box">⚠️ ${esc(t('library.needsReview'))}</div>` : ''}
+
+        <div style="display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:start;">
+          <div class="book-cover-box" style="width:96px;border-radius:8px;">
+            ${
+              coverUrl
+                ? `<img src="${coverUrl}" alt="${esc(book.title)}" />`
+                : `<div class="book-spine-placeholder"><span class="spine-title">${esc(book.title)}</span></div>`
+            }
+          </div>
+          <div class="stack-sm">
+            ${book.subtitle ? `<div style="color:var(--text-secondary);font-size:0.9rem;">${esc(book.subtitle)}</div>` : ''}
+            <div style="font-size:0.88rem;"><strong>${esc((book.authors || []).join(', ') || '—')}</strong></div>
+            <div class="row-wrap">
+              <span class="chip">${esc(getCategoryLabel(cat))}</span>
+              ${book.subcategory ? `<span class="chip chip-olive">${esc(book.subcategory)}</span>` : ''}
+            </div>
+            <div style="font-size:0.8rem;color:var(--text-muted);">
+              ${book.isbn13 ? `ISBN-13: ${esc(book.isbn13)} ` : ''}
+              ${book.publisher ? `· ${esc(book.publisher)} ` : ''}
+              ${book.publicationYear ? `(${book.publicationYear})` : ''}
+            </div>
+          </div>
+        </div>
+
+        ${book.description ? `<p style="font-size:0.88rem;color:var(--text-secondary);">${esc(book.description)}</p>` : ''}
+
+        <div class="row-wrap">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-edit-book">✏️ ${esc(t('library.editBook'))}</button>
+          <button type="button" class="btn btn-brass btn-sm" id="btn-add-copy">➕ ${esc(t('library.addCopy'))}</button>
+          ${
+            book.deletedAt
+              ? `<button type="button" class="btn btn-brass btn-sm" id="btn-restore-book">♻️ ${esc(t('library.restoreBook'))}</button>`
+              : `<button type="button" class="btn btn-danger btn-sm" id="btn-delete-book">🗑️ ${esc(t('library.deleteBook'))}</button>`
+          }
+        </div>
+
+        <!-- Book Copies -->
+        <div class="stack-sm">
+          <h4 style="color:var(--brass-bright);">${esc(t('library.copies'))} (${copies.length})</h4>
+          ${
+            copies.length === 0
+              ? `<p style="font-size:0.86rem;color:var(--text-muted);">${esc(t('library.noCopies'))}</p>`
+              : copies
+                  .map((c) => {
+                    const prog = calculateProgress(c.currentPage, c.totalPages);
+                    return `
+                    <div class="wood-panel" style="padding:12px;">
+                      <div class="row-between">
+                        <div class="row-wrap">
+                          <span class="chip">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
+                          <span class="chip chip-olive">${esc(t(`book.${c.status}`))}</span>
+                          ${c.rating ? `<span class="chip chip-amber">★ ${c.rating}/5</span>` : ''}
+                        </div>
+                        <div class="row-wrap">
+                          <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}">${esc(t('app.edit'))}</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-del-copy="${esc(c.id)}">✕</button>
+                        </div>
+                      </div>
+                      <div style="font-size:0.84rem;margin:8px 0;color:var(--text-secondary);">
+                        ${
+                          c.format === 'physical'
+                            ? `📍 ${esc(c.location || '—')}${c.isBorrowed ? ` · 🤝 ${esc(t('book.borrowed'))}: ${esc(c.borrower)}` : ''}`
+                            : `📲 ${esc(c.platform || '—')}${c.digitalUrl ? ` · <a href="${esc(c.digitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
+                        }
+                      </div>
+                      <div class="row-between" style="font-size:0.8rem;margin-bottom:4px;">
+                        <span>${esc(t('book.progress'))}: ${c.currentPage} / ${c.totalPages || '?'} (${prog}%)</span>
+                        <button type="button" class="btn btn-brass btn-sm" data-log-copy="${esc(c.id)}">✒️ ${esc(t('library.logReading'))}</button>
+                      </div>
+                      <div class="brass-progress"><div class="brass-progress-fill" style="width:${prog}%;"></div></div>
+                    </div>`;
+                  })
+                  .join('')
+          }
+        </div>
+
+        <!-- Reading Journal -->
+        <div class="stack-sm">
+          <h4 style="color:var(--brass-bright);">${esc(t('library.readingJournal'))} (${logs.length})</h4>
+          ${
+            logs.length === 0
+              ? `<p style="font-size:0.85rem;color:var(--text-muted);">${esc(t('journal.noLogs'))}</p>`
+              : logs
+                  .map(
+                    (l) => `
+                  <div class="row-between" style="padding:8px;border:1px solid var(--border-subtle);border-radius:8px;">
+                    <div style="font-size:0.84rem;">
+                      <div><strong>${esc(l.date)}</strong> · +${l.pagesRead} pp ${l.startPage !== null && l.endPage !== null ? `(p.${l.startPage}→${l.endPage})` : ''} ${l.durationMinutes ? `· ${l.durationMinutes} min` : ''}</div>
+                      ${l.notes ? `<div style="color:var(--text-secondary);">${esc(l.notes)}</div>` : ''}
+                    </div>
+                    <button type="button" class="btn btn-danger btn-sm" data-del-log="${esc(l.id)}">✕</button>
+                  </div>`
+                  )
+                  .join('')
+          }
+        </div>
+
+        <!-- Personal Notes -->
+        <div class="stack-sm">
+          <h4 style="color:var(--brass-bright);">${esc(t('library.notes'))} (${notes.length})</h4>
+          <form id="note-add-form" class="stack-sm">
+            <textarea class="textarea" name="content" placeholder="${esc(t('library.addNote'))}…" required style="min-height:68px;"></textarea>
+            <button type="submit" class="btn btn-secondary btn-sm">${esc(t('library.addNote'))}</button>
+          </form>
+          ${notes
+            .map(
+              (n) => `
+              <div class="parchment-card" style="padding:10px 12px;">
+                <div class="row-between">
+                  <span class="muted" style="font-size:0.75rem;">${esc(n.createdAt.slice(0, 10))}</span>
+                  <button type="button" class="btn btn-sm" style="color:var(--crimson-wax);" data-del-note="${esc(n.id)}">✕</button>
+                </div>
+                <p style="font-size:0.9rem;margin-top:4px;white-space:pre-wrap;">${esc(n.content)}</p>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#btn-edit-book')?.addEventListener('click', () => openBookFormModal({ book }));
+      body.querySelector('#btn-add-copy')?.addEventListener('click', () => openCopyFormModal(book.id));
+
+      body.querySelector('#btn-delete-book')?.addEventListener('click', async () => {
+        await softDeleteBook(book.id);
+        state.dailyRec = null;
+        showToast(t('book.deleted'), 'info');
+        closeModal();
+        renderCurrentRoute();
+      });
+
+      body.querySelector('#btn-restore-book')?.addEventListener('click', async () => {
+        await restoreBook(book.id);
+        showToast(t('book.restored'), 'success');
+        closeModal();
+        renderCurrentRoute();
+      });
+
+      body.querySelectorAll('[data-edit-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const copy = copies.find((c) => c.id === btn.dataset.editCopy);
+          openCopyFormModal(book.id, copy);
+        });
+      });
+
+      body.querySelectorAll('[data-del-copy]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await softDeleteCopy(btn.dataset.delCopy);
+          showToast(t('book.copyDeleted'), 'info');
+          openBookDetailModal(book.id);
+        });
+      });
+
+      body.querySelectorAll('[data-log-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const copy = copies.find((c) => c.id === btn.dataset.logCopy);
+          openReadingLogModal(book.id, copy);
+        });
+      });
+
+      body.querySelectorAll('[data-del-log]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await deleteReadingLog(btn.dataset.delLog);
+          showToast(t('journal.deleted'), 'info');
+          openBookDetailModal(book.id);
+        });
+      });
+
+      body.querySelector('#note-add-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await addNote({ bookId: book.id, content: fd.get('content') });
+        openBookDetailModal(book.id);
+      });
+
+      body.querySelectorAll('[data-del-note]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await deleteNote(btn.dataset.delNote);
+          openBookDetailModal(book.id);
+        });
+      });
+    }
+  );
+}
+
+/* =========================================================
+   BOOK / COPY / READING LOG FORMS
+   ========================================================= */
+async function openBookFormModal({ book = null, prefill = {} } = {}) {
+  const [categories, locations, platforms] = await Promise.all([
+    getMainCategories(),
+    getAvailableLocations(),
+    getAvailablePlatforms()
+  ]);
+  const lang = getLang();
+  const data = book || prefill;
+  let uploadedImageId = data.coverImageId || null;
+
+  openModal(
+    book ? t('library.editBook') : t('addMenu.manualEntry'),
+    `
+      <form id="book-form" class="stack-md">
+        ${data.needsReview ? `<div class="notice-box">⚠️ ${esc(t('ai.lowConfidence'))}</div>` : ''}
+        <div class="field">
+          <label>${esc(t('book.title'))} *</label>
+          <input class="input" name="title" value="${esc(data.title || '')}" required />
+        </div>
+        <div class="field">
+          <label>${esc(t('book.subtitle'))}</label>
+          <input class="input" name="subtitle" value="${esc(data.subtitle || '')}" />
+        </div>
+        <div class="field">
+          <label>${esc(t('book.authors'))}</label>
+          <input class="input" name="authors" value="${esc(Array.isArray(data.authors) ? data.authors.join(', ') : (data.authors || ''))}" />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.isbn13'))}</label>
+            <input class="input" name="isbn13" value="${esc(data.isbn13 || '')}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('book.isbn10'))}</label>
+            <input class="input" name="isbn10" value="${esc(data.isbn10 || '')}" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.publisher'))}</label>
+            <input class="input" name="publisher" value="${esc(data.publisher || '')}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('book.pubYear'))}</label>
+            <input class="input" type="number" name="publicationYear" value="${esc(data.publicationYear || '')}" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.category'))}</label>
+            <select class="select" name="categoryId">
+              ${categories
+                .map(
+                  (c) => `<option value="${esc(c.id)}" ${(data.categoryId || 'cat-unclassified') === c.id ? 'selected' : ''}>${esc(getCategoryLabel(c, lang))}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>${esc(t('book.subcategory'))}</label>
+            <input class="input" name="subcategory" value="${esc(data.subcategory || '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${esc(t('book.cover'))}</label>
+          <input class="input" type="file" id="book-cover-input" accept="image/*" />
+        </div>
+        <div class="field">
+          <label>${esc(t('book.description'))}</label>
+          <textarea class="textarea" name="description">${esc(data.description || '')}</textarea>
+        </div>
+
+        ${
+          !book
+            ? `
+          <hr style="border:none;border-top:1px solid var(--border-brass);width:100%;" />
+          <div class="grid-2">
+            <div class="field">
+              <label>${esc(t('book.format'))}</label>
+              <select class="select" name="copyFormat" id="book-copy-format">
+                <option value="physical">${esc(t('book.physical'))}</option>
+                <option value="digital">${esc(t('book.digital'))}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>${esc(t('book.status'))}</label>
+              <select class="select" name="copyStatus">
+                <option value="unread">${esc(t('book.unread'))}</option>
+                <option value="reading">${esc(t('book.reading'))}</option>
+                <option value="completed">${esc(t('book.completed'))}</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>${esc(t('book.location'))}</label>
+              <select class="select" name="copyLocation">
+                ${locations.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>${esc(t('book.platform'))}</label>
+              <select class="select" name="copyPlatform">
+                ${platforms.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label>${esc(t('book.totalPages'))}</label>
+            <input class="input" type="number" min="0" name="copyTotalPages" value="0" />
+          </div>
+        `
+            : ''
+        }
+
+        <div class="row-between">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-book">${esc(t('app.cancel'))}</button>
+          <button type="submit" class="btn btn-brass">${esc(t('app.save'))}</button>
+        </div>
+      </form>
+    `,
+    (body) => {
+      body.querySelector('#btn-cancel-book')?.addEventListener('click', closeModal);
+      body.querySelector('#book-cover-input')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const saved = await saveBookImage(file, book?.id || null);
+        uploadedImageId = saved.id;
+        showToast('Cover compressed & staged', 'success');
+      });
+
+      body.querySelector('#book-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const bookPayload = {
+          title: fd.get('title'),
+          subtitle: fd.get('subtitle'),
+          authors: fd.get('authors'),
+          isbn13: fd.get('isbn13'),
+          isbn10: fd.get('isbn10'),
+          publisher: fd.get('publisher'),
+          publicationYear: fd.get('publicationYear'),
+          categoryId: fd.get('categoryId'),
+          subcategory: fd.get('subcategory'),
+          description: fd.get('description'),
+          coverImageId: uploadedImageId,
+          aiConfidence: data.confidence ?? book?.aiConfidence ?? null,
+          needsReview: false
+        };
+
+        try {
+          if (book) {
+            await updateBook(book.id, bookPayload);
+            if (uploadedImageId) await linkImageToBook(uploadedImageId, book.id);
+          } else {
+            const { book: created } = await createBookWithCopy(bookPayload, {
+              format: fd.get('copyFormat'),
+              status: fd.get('copyStatus'),
+              location: fd.get('copyLocation'),
+              platform: fd.get('copyPlatform'),
+              totalPages: Number(fd.get('copyTotalPages')) || 0
+            });
+            if (uploadedImageId) await linkImageToBook(uploadedImageId, created.id);
+          }
+          await evaluateAchievements();
+          showToast(t('book.saved'), 'success');
+          closeModal();
+          renderCurrentRoute();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+  );
+}
+
+async function openCopyFormModal(bookId, copy = null) {
+  const [locations, platforms] = await Promise.all([getAvailableLocations(), getAvailablePlatforms()]);
+  openModal(
+    copy ? t('app.edit') : t('library.addCopy'),
+    `
+      <form id="copy-form" class="stack-md">
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.format'))}</label>
+            <select class="select" name="format">
+              <option value="physical" ${copy?.format !== 'digital' ? 'selected' : ''}>${esc(t('book.physical'))}</option>
+              <option value="digital" ${copy?.format === 'digital' ? 'selected' : ''}>${esc(t('book.digital'))}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>${esc(t('book.status'))}</label>
+            <select class="select" name="status">
+              <option value="unread" ${copy?.status === 'unread' ? 'selected' : ''}>${esc(t('book.unread'))}</option>
+              <option value="reading" ${copy?.status === 'reading' ? 'selected' : ''}>${esc(t('book.reading'))}</option>
+              <option value="completed" ${copy?.status === 'completed' ? 'selected' : ''}>${esc(t('book.completed'))}</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label>${esc(t('book.currentPage'))}</label>
+            <input class="input" type="number" min="0" name="currentPage" value="${copy?.currentPage ?? 0}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('book.totalPages'))}</label>
+            <input class="input" type="number" min="0" name="totalPages" value="${copy?.totalPages ?? 0}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('book.rating'))}</label>
+            <input class="input" type="number" min="1" max="5" name="rating" value="${copy?.rating ?? ''}" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.location'))}</label>
+            <select class="select" name="location">
+              ${locations.map((l) => `<option value="${esc(l)}" ${copy?.location === l ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>${esc(t('book.platform'))}</label>
+            <select class="select" name="platform">
+              ${platforms.map((p) => `<option value="${esc(p)}" ${copy?.platform === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label><input type="checkbox" name="isBorrowed" ${copy?.isBorrowed ? 'checked' : ''} /> ${esc(t('book.borrowed'))}</label>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.borrower'))}</label>
+            <input class="input" name="borrower" value="${esc(copy?.borrower || '')}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('book.expectedReturn'))}</label>
+            <input class="input" type="date" name="expectedReturnDate" value="${esc(copy?.expectedReturnDate || '')}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${esc(t('book.digitalUrl'))}</label>
+          <input class="input" name="digitalUrl" value="${esc(copy?.digitalUrl || '')}" />
+        </div>
+        <div class="row-between">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-copy">${esc(t('app.cancel'))}</button>
+          <button type="submit" class="btn btn-brass">${esc(t('app.save'))}</button>
+        </div>
+      </form>
+    `,
+    (body) => {
+      body.querySelector('#btn-cancel-copy')?.addEventListener('click', () => openBookDetailModal(bookId));
+      body.querySelector('#copy-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const payload = {
+          format: fd.get('format'),
+          status: fd.get('status'),
+          currentPage: Number(fd.get('currentPage')) || 0,
+          totalPages: Number(fd.get('totalPages')) || 0,
+          rating: fd.get('rating') ? Number(fd.get('rating')) : null,
+          location: fd.get('location'),
+          platform: fd.get('platform'),
+          isBorrowed: fd.get('isBorrowed') === 'on',
+          borrower: fd.get('borrower'),
+          expectedReturnDate: fd.get('expectedReturnDate') || null,
+          digitalUrl: fd.get('digitalUrl')
+        };
+        try {
+          if (copy) await updateCopy(copy.id, payload);
+          else await addCopy(bookId, payload);
+          await evaluateAchievements();
+          showToast(t('book.copySaved'), 'success');
+          openBookDetailModal(bookId);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+  );
+}
+
+function openReadingLogModal(bookId, copy) {
+  openModal(
+    t('library.logReading'),
+    `
+      <form id="reading-log-form" class="stack-md">
+        <div class="field">
+          <label>${esc(t('journal.date'))}</label>
+          <input class="input" type="date" name="date" value="${todayDateStr()}" required />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('journal.startPage'))}</label>
+            <input class="input" type="number" min="0" name="startPage" value="${copy?.currentPage ?? 0}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('journal.endPage'))}</label>
+            <input class="input" type="number" min="0" name="endPage" value="${copy?.currentPage ?? 0}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>${esc(t('journal.duration'))}</label>
+          <input class="input" type="number" min="0" name="durationMinutes" placeholder="30" />
+        </div>
+        <div class="field">
+          <label>${esc(t('journal.notes'))}</label>
+          <textarea class="textarea" name="notes"></textarea>
+        </div>
+        <div class="row-between">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-log">${esc(t('app.cancel'))}</button>
+          <button type="submit" class="btn btn-brass">${esc(t('app.save'))}</button>
+        </div>
+      </form>
+    `,
+    (body) => {
+      body.querySelector('#btn-cancel-log')?.addEventListener('click', () => openBookDetailModal(bookId));
+      body.querySelector('#reading-log-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await logReadingSession({
+            bookId,
+            copyId: copy?.id || null,
+            date: fd.get('date'),
+            startPage: fd.get('startPage'),
+            endPage: fd.get('endPage'),
+            durationMinutes: fd.get('durationMinutes'),
+            notes: fd.get('notes')
+          });
+          await evaluateAchievements();
+          showToast(t('journal.saved'), 'success');
+          openBookDetailModal(bookId);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+  );
+}
+
+/* =========================================================
+   VIEW 3: WISHLIST
+   ========================================================= */
+async function renderWishlist(main) {
+  const items = await getAllWishlistItems();
+
+  main.innerHTML = `
+    <section class="view-section">
+      <div class="row-between">
+        <h2>📜 ${esc(t('wishlist.title'))}</h2>
+        <button type="button" class="btn btn-brass btn-sm" id="btn-add-wish">➕ ${esc(t('wishlist.add'))}</button>
+      </div>
+
+      ${
+        items.length === 0
+          ? `<div class="empty-state"><div class="empty-icon">📜</div><p>${esc(t('wishlist.empty'))}</p></div>`
+          : `<div class="stack-md">
+              ${items
+                .map(
+                  (w) => `
+                <div class="parchment-card">
+                  <div class="row-between">
+                    <div style="font-family:var(--font-serif);font-weight:700;font-size:1.05rem;">${esc(w.title)}</div>
+                    <span class="chip" style="color:var(--parchment-ink);border-color:var(--brass-dark);">${esc(t(`wishlist.status${w.status.charAt(0).toUpperCase() + w.status.slice(1)}`))}</span>
+                  </div>
+                  <div class="muted" style="font-size:0.85rem;margin-top:2px;">${esc(w.authors || '—')} ${w.isbn13 ? `· ISBN ${esc(w.isbn13)}` : ''}</div>
+                  <div class="row-wrap" style="margin-top:8px;">
+                    <span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.priority'))}: ${esc(t(`wishlist.${w.priority}`))}</span>
+                    ${w.budget !== null ? `<span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.budget'))}: ${esc(w.currency)} ${w.budget}</span>` : ''}
+                    ${w.actualPrice !== null ? `<span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.actualPrice'))}: ${esc(w.currency)} ${w.actualPrice}</span>` : ''}
+                  </div>
+                  ${w.reason ? `<p style="font-size:0.86rem;margin-top:8px;">${esc(w.reason)}</p>` : ''}
+                  <div class="row-wrap" style="margin-top:10px;">
+                    ${
+                      w.status !== 'purchased'
+                        ? `<button type="button" class="btn btn-wax btn-sm" data-buy-wish="${esc(w.id)}">🛍️ ${esc(t('wishlist.markPurchased'))}</button>`
+                        : ''
+                    }
+                    <button type="button" class="btn btn-danger btn-sm" style="color:var(--crimson-wax);" data-del-wish="${esc(w.id)}">🗑️ ${esc(t('app.delete'))}</button>
+                  </div>
+                </div>`
+                )
+                .join('')}
+            </div>`
+      }
+    </section>
+  `;
+
+  main.querySelector('#btn-add-wish')?.addEventListener('click', () => openWishlistFormModal());
+
+  main.querySelectorAll('[data-del-wish]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await softDeleteWishlistItem(btn.dataset.delWish);
+      renderWishlist(main);
+    });
+  });
+
+  main.querySelectorAll('[data-buy-wish]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = items.find((x) => x.id === btn.dataset.buyWish);
+      if (item) openPurchaseWishlistModal(item);
+    });
+  });
+}
+
+function openWishlistFormModal() {
+  openModal(
+    t('wishlist.add'),
+    `
+      <form id="wish-form" class="stack-md">
+        <div class="field"><label>${esc(t('book.title'))} *</label><input class="input" name="title" required /></div>
+        <div class="field"><label>${esc(t('book.authors'))}</label><input class="input" name="authors" /></div>
+        <div class="grid-2">
+          <div class="field"><label>${esc(t('book.isbn13'))}</label><input class="input" name="isbn13" /></div>
+          <div class="field">
+            <label>${esc(t('wishlist.priority'))}</label>
+            <select class="select" name="priority">
+              <option value="high">${esc(t('wishlist.high'))}</option>
+              <option value="medium" selected>${esc(t('wishlist.medium'))}</option>
+              <option value="low">${esc(t('wishlist.low'))}</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>${esc(t('wishlist.budget'))}</label><input class="input" type="number" step="0.01" name="budget" /></div>
+          <div class="field"><label>${esc(t('wishlist.currency'))}</label><input class="input" name="currency" value="HKD" /></div>
+        </div>
+        <div class="field"><label>${esc(t('wishlist.reason'))}</label><textarea class="textarea" name="reason"></textarea></div>
+        <div class="row-between">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-wish">${esc(t('app.cancel'))}</button>
+          <button type="submit" class="btn btn-brass">${esc(t('app.save'))}</button>
+        </div>
+      </form>
+    `,
+    (body) => {
+      body.querySelector('#btn-cancel-wish')?.addEventListener('click', closeModal);
+      body.querySelector('#wish-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await addWishlistItem({
+          title: fd.get('title'),
+          authors: fd.get('authors'),
+          isbn13: fd.get('isbn13'),
+          priority: fd.get('priority'),
+          budget: fd.get('budget'),
+          currency: fd.get('currency'),
+          reason: fd.get('reason')
+        });
+        closeModal();
+        renderCurrentRoute();
+      });
+    }
+  );
+}
+
+async function openPurchaseWishlistModal(item) {
+  const duplicates = await checkWishlistDuplicate(item);
+  const dupBook = duplicates[0] || null;
+
+  openModal(
+    t('wishlist.markPurchased'),
+    `
+      <form id="purchase-wish-form" class="stack-md">
+        <p>${esc(t('wishlist.chooseFormat'))}</p>
+        ${
+          dupBook
+            ? `<div class="notice-box">${esc(t('wishlist.duplicateFound', { title: dupBook.title }))}</div>
+               <div class="field">
+                 <select class="select" name="dupAction">
+                   <option value="copy">${esc(t('wishlist.addAsCopy'))}</option>
+                   <option value="new">${esc(t('wishlist.createNewBook'))}</option>
+                 </select>
+               </div>`
+            : ''
+        }
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('book.format'))}</label>
+            <select class="select" name="format">
+              <option value="physical">${esc(t('book.physical'))}</option>
+              <option value="digital">${esc(t('book.digital'))}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>${esc(t('wishlist.actualPrice'))}</label>
+            <input class="input" type="number" step="0.01" name="actualPrice" value="${item.budget ?? ''}" />
+          </div>
+        </div>
+        <div class="row-between">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-buy">${esc(t('app.cancel'))}</button>
+          <button type="submit" class="btn btn-brass">${esc(t('app.confirm'))}</button>
+        </div>
+      </form>
+    `,
+    (body) => {
+      body.querySelector('#btn-cancel-buy')?.addEventListener('click', closeModal);
+      body.querySelector('#purchase-wish-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const existingBookId = dupBook && fd.get('dupAction') === 'copy' ? dupBook.id : null;
+        await purchaseWishlistItem(item.id, {
+          format: fd.get('format'),
+          actualPrice: fd.get('actualPrice'),
+          existingBookId
+        });
+        await evaluateAchievements();
+        showToast(t('wishlist.converted'), 'success');
+        closeModal();
+        renderCurrentRoute();
+      });
+    }
+  );
+}
+
+/* =========================================================
+   VIEW 4: WORKSHOP (SETTINGS, AI, BACKUP, PRIVACY)
+   ========================================================= */
+async function renderWorkshop(main) {
+  const [settings, storage, categories] = await Promise.all([
+    getAllSettings(),
+    getStorageEstimate(),
+    getAllCategories()
+  ]);
+  const hasKey = Boolean(getGeminiApiKey());
+  const usageMb = (storage.usage / (1024 * 1024)).toFixed(2);
+  const quotaMb = storage.quota ? (storage.quota / (1024 * 1024)).toFixed(0) : '—';
+  const lastMeta = settings.lastBackupMeta;
+
+  main.innerHTML = `
+    <section class="view-section">
+      <h2>⚙️ ${esc(t('workshop.title'))}</h2>
+
+      <!-- Language -->
+      <div class="wood-panel stack-sm">
+        <h3>🌐 ${esc(t('workshop.language'))}</h3>
+        <div class="segmented">
+          <button type="button" class="${getLang() === 'zh-HK' ? 'active' : ''}" data-set-lang="zh-HK">繁體中文（香港）</button>
+          <button type="button" class="${getLang() === 'en' ? 'active' : ''}" data-set-lang="en">English</button>
+        </div>
+      </div>
+
+      <!-- Gemini AI Settings -->
+      <div class="wood-panel stack-md">
+        <h3>✨ ${esc(t('workshop.geminiSection'))}</h3>
+        <div class="notice-box">${esc(t('workshop.keyWarning'))}</div>
+        <div class="field">
+          <label>${esc(t('workshop.apiKey'))} ${hasKey ? '<span class="chip chip-olive">Configured</span>' : ''}</label>
+          <input class="input" type="password" id="ws-api-key" placeholder="${esc(t('workshop.apiKeyPlaceholder'))}" autocomplete="off" />
+        </div>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-brass btn-sm" id="btn-save-key">${esc(t('workshop.saveKey'))}</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-remove-key">${esc(t('workshop.removeKey'))}</button>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label>${esc(t('workshop.apiModel'))}</label>
+            <input class="input" id="ws-model" value="${esc(settings.geminiModel)}" />
+          </div>
+          <div class="field">
+            <label>${esc(t('workshop.apiEndpoint'))}</label>
+            <input class="input" id="ws-endpoint" value="${esc(settings.geminiEndpoint)}" />
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-save-ai-cfg">${esc(t('app.save'))}</button>
+        </div>
+      </div>
+
+      <!-- Backup & Restore -->
+      <div class="wood-panel stack-md">
+        <h3>🔐 ${esc(t('workshop.backupSection'))}</h3>
+        <div style="font-size:0.84rem;color:var(--text-secondary);">
+          ${
+            lastMeta
+              ? `${esc(t('workshop.lastBackup'))}: <strong>${esc(lastMeta.date.slice(0, 19).replace('T', ' '))}</strong> (${lastMeta.books} books, ${lastMeta.copies} copies, ${lastMeta.images} images, v${lastMeta.version})`
+              : esc(t('workshop.noBackupYet'))
+          }
+        </div>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-export-json">📄 ${esc(t('workshop.exportJson'))}</button>
+          <button type="button" class="btn btn-brass btn-sm" id="btn-export-elib">🔐 ${esc(t('workshop.exportEncrypted'))}</button>
+        </div>
+        <div class="field">
+          <label>${esc(t('workshop.importBackup'))}</label>
+          <input class="input" type="file" id="ws-import-file" accept=".json,.elib,application/json" />
+        </div>
+      </div>
+
+      <!-- Local Storage Usage -->
+      <div class="wood-panel stack-sm">
+        <h3>💾 ${esc(t('workshop.storageSection'))}</h3>
+        <div style="font-size:0.9rem;">${usageMb} MB / ${quotaMb} MB ${storage.persisted ? '· <span class="chip chip-olive">Persistent</span>' : ''}</div>
+        <div class="notice-box">${esc(t('workshop.storageWarning'))}</div>
+        <div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-req-persist">${esc(t('workshop.requestPersist'))}</button>
+        </div>
+      </div>
+
+      <!-- Display & Motion Preferences -->
+      <div class="wood-panel stack-sm">
+        <h3>🕯️ ${esc(t('workshop.prefsSection'))}</h3>
+        <label class="row-between" style="min-height:44px;">
+          <span>${esc(t('workshop.enableAnimations'))}</span>
+          <input type="checkbox" id="pref-anim" ${settings.animationsEnabled ? 'checked' : ''} />
+        </label>
+        <label class="row-between" style="min-height:44px;">
+          <span>${esc(t('workshop.reducedMotion'))}</span>
+          <input type="checkbox" id="pref-reduced" ${settings.reducedMotion ? 'checked' : ''} />
+        </label>
+        <label class="row-between" style="min-height:44px;">
+          <span>${esc(t('workshop.enableSound'))}</span>
+          <input type="checkbox" id="pref-sound" ${settings.soundEnabled ? 'checked' : ''} />
+        </label>
+      </div>
+
+      <!-- Privacy & Version -->
+      <div class="wood-panel stack-sm">
+        <h3>🛡️ ${esc(t('workshop.privacySection'))}</h3>
+        <p style="font-size:0.86rem;color:var(--text-secondary);">${esc(t('workshop.privacyText'))}</p>
+        <div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">
+          THE ENCHANTED LIBRARY · ${esc(t('app.version'))} (${APP_VERSION}) · ${categories.length} categories
+        </div>
+      </div>
+    </section>
+  `;
+
+  main.querySelectorAll('[data-set-lang]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setLang(btn.dataset.setLang);
+      updateChromeText();
+      renderWorkshop(main);
+    });
+  });
+
+  main.querySelector('#btn-save-key')?.addEventListener('click', () => {
+    const val = main.querySelector('#ws-api-key').value.trim();
+    if (!val) return;
+    setGeminiApiKey(val);
+    main.querySelector('#ws-api-key').value = '';
+    showToast(t('workshop.keySaved'), 'success');
+    renderWorkshop(main);
+  });
+
+  main.querySelector('#btn-remove-key')?.addEventListener('click', () => {
+    removeGeminiApiKey();
+    showToast(t('workshop.keyRemoved'), 'info');
+    renderWorkshop(main);
+  });
+
+  main.querySelector('#btn-save-ai-cfg')?.addEventListener('click', async () => {
+    await setSetting('geminiModel', main.querySelector('#ws-model').value.trim() || 'gemini-2.5-flash');
+    await setSetting('geminiEndpoint', main.querySelector('#ws-endpoint').value.trim() || 'https://generativelanguage.googleapis.com/v1beta/models');
+    showToast(t('app.save'), 'success');
+  });
+
+  main.querySelector('#btn-export-json')?.addEventListener('click', async () => {
+    try {
+      await triggerBackupDownload({ encrypted: false });
+      showToast(t('workshop.backupSuccess'), 'success');
+      renderWorkshop(main);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  main.querySelector('#btn-export-elib')?.addEventListener('click', () => {
+    openModal(
+      t('workshop.exportEncrypted'),
+      `
+        <form id="elib-pass-form" class="stack-md">
+          <div class="field">
+            <label>${esc(t('workshop.encryptPassword'))} (min 4 chars)</label>
+            <input class="input" type="password" name="password" minlength="4" required />
+          </div>
+          <button type="submit" class="btn btn-brass">${esc(t('workshop.exportEncrypted'))}</button>
+        </form>
+      `,
+      (body) => {
+        body.querySelector('#elib-pass-form')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const pass = new FormData(e.target).get('password');
+          try {
+            await triggerBackupDownload({ encrypted: true, password: String(pass) });
+            showToast(t('workshop.backupSuccess'), 'success');
+            closeModal();
+            renderWorkshop(main);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      }
+    );
+  });
+
+  main.querySelector('#ws-import-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const info = inspectBackupText(text);
+      if (info.encrypted) {
+        openModal(
+          t('workshop.decryptPassword'),
+          `
+            <form id="decrypt-form" class="stack-md">
+              <div class="field">
+                <label>${esc(t('workshop.decryptPassword'))}</label>
+                <input class="input" type="password" name="password" required />
+              </div>
+              <button type="submit" class="btn btn-brass">${esc(t('app.confirm'))}</button>
+            </form>
+          `,
+          (body) => {
+            body.querySelector('#decrypt-form')?.addEventListener('submit', async (ev) => {
+              ev.preventDefault();
+              const pass = String(new FormData(ev.target).get('password'));
+              try {
+                const payload = await decryptBackupEnvelope(info.envelope, pass);
+                openRestorePreviewModal(payload);
+              } catch {
+                showToast(t('workshop.wrongPassword'), 'error');
+              }
+            });
+          }
+        );
+      } else {
+        openRestorePreviewModal(info.payload);
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+    e.target.value = '';
+  });
+
+  main.querySelector('#btn-req-persist')?.addEventListener('click', async () => {
+    const ok = await requestPersistentStorage();
+    showToast(ok ? 'Persistent storage granted' : 'Browser declined persistent storage', ok ? 'success' : 'info');
+    renderWorkshop(main);
+  });
+
+  const savePrefs = async () => {
+    const animationsEnabled = main.querySelector('#pref-anim').checked;
+    const reducedMotion = main.querySelector('#pref-reduced').checked;
+    const soundEnabled = main.querySelector('#pref-sound').checked;
+    await setSetting('animationsEnabled', animationsEnabled);
+    await setSetting('reducedMotion', reducedMotion);
+    await setSetting('soundEnabled', soundEnabled);
+    applyMotionPreferences({ animationsEnabled, reducedMotion });
+  };
+
+  main.querySelector('#pref-anim')?.addEventListener('change', savePrefs);
+  main.querySelector('#pref-reduced')?.addEventListener('change', savePrefs);
+  main.querySelector('#pref-sound')?.addEventListener('change', savePrefs);
+}
+
+function openRestorePreviewModal(payload) {
+  const summary = summarizeBackupPayload(payload);
+  openModal(
+    t('workshop.importBackup'),
+    `
+      <div class="stack-md">
+        <div class="parchment-card">
+          <div><strong>Schema v${summary.schemaVersion}</strong> · ${esc(summary.exportedAt.slice(0, 19).replace('T', ' '))}</div>
+          <div style="margin-top:6px;font-size:0.9rem;">
+            Books: ${summary.books} · Copies: ${summary.copies} · Images: ${summary.images} · Logs: ${summary.readingLogs} · Notes: ${summary.notes} · Wishlist: ${summary.wishlists}
+          </div>
+        </div>
+        <button type="button" class="btn btn-brass" id="btn-restore-merge">${esc(t('workshop.mergeMode'))}</button>
+        <button type="button" class="btn btn-danger" id="btn-restore-full">${esc(t('workshop.fullRestoreMode'))}</button>
+      </div>
+    `,
+    (body) => {
+      const run = async (mode) => {
+        try {
+          await restoreBackupPayload(payload, { mode });
+          state.dailyRec = null;
+          showToast(t('workshop.restoreSuccess'), 'success');
+          closeModal();
+          renderCurrentRoute();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      };
+      body.querySelector('#btn-restore-merge')?.addEventListener('click', () => run('merge'));
+      body.querySelector('#btn-restore-full')?.addEventListener('click', () => run('full'));
+    }
+  );
+}
+
+/* =========================================================
+   WAX SEAL ADD BOOK MENU (AI PHOTO, UPLOAD, ISBN, MANUAL)
+   ========================================================= */
+function openWaxSealMenu() {
+  openModal(
+    t('addMenu.title'),
+    `
+      <div class="stack-md">
+        <button type="button" class="btn btn-wax" id="add-take-photo">${esc(t('addMenu.takePhoto'))}</button>
+        <button type="button" class="btn btn-brass" id="add-upload-img">${esc(t('addMenu.uploadImage'))}</button>
+        <button type="button" class="btn btn-secondary" id="add-scan-isbn">${esc(t('addMenu.scanIsbn'))}</button>
+        <button type="button" class="btn btn-secondary" id="add-manual">${esc(t('addMenu.manualEntry'))}</button>
+      </div>
+    `,
+    (body) => {
+      body.querySelector('#add-take-photo')?.addEventListener('click', () => openAiCaptureModal(true));
+      body.querySelector('#add-upload-img')?.addEventListener('click', () => openAiCaptureModal(false));
+      body.querySelector('#add-scan-isbn')?.addEventListener('click', () => openBarcodeModal());
+      body.querySelector('#add-manual')?.addEventListener('click', () => openBookFormModal());
+    }
+  );
+}
+
+function openAiCaptureModal(useCamera = false) {
+  let stagedImage = null;
+
+  openModal(
+    t('ai.title'),
+    `
+      <div class="stack-md">
+        ${navigator.onLine === false ? `<div class="notice-box danger">${esc(t('ai.offlineMsg'))}</div>` : ''}
+        ${!getGeminiApiKey() ? `<div class="notice-box">${esc(t('ai.noKeyMsg'))}</div>` : ''}
+        <input class="input" type="file" id="ai-file-input" accept="image/*" ${useCamera ? 'capture="environment"' : ''} />
+        <div id="ai-preview-box" style="text-align:center;"></div>
+        <div id="ai-status-box"></div>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-brass" id="btn-run-ai" disabled>${esc(t('ai.recognizeBtn'))}</button>
+          <button type="button" class="btn btn-secondary" id="btn-ai-manual">${esc(t('ai.manualFallback'))}</button>
+        </div>
+      </div>
+    `,
+    (body) => {
+      const fileInput = body.querySelector('#ai-file-input');
+      const previewBox = body.querySelector('#ai-preview-box');
+      const statusBox = body.querySelector('#ai-status-box');
+      const runBtn = body.querySelector('#btn-run-ai');
+
+      body.querySelector('#btn-ai-manual')?.addEventListener('click', () => {
+        openBookFormModal({ prefill: stagedImage ? { coverImageId: stagedImage.id } : {} });
+      });
+
+      fileInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          stagedImage = await saveBookImage(file, null);
+          const url = URL.createObjectURL(stagedImage.blob);
+          previewBox.innerHTML = `
+            <img src="${url}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
+            <p style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">${esc(t('ai.previewHint'))}</p>
+          `;
+          runBtn.disabled = false;
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
+      runBtn?.addEventListener('click', async () => {
+        if (!stagedImage) return;
+        runBtn.disabled = true;
+        statusBox.innerHTML = `<div class="notice-box">🦉 ${esc(t('ai.recognizing'))}</div>`;
+        try {
+          const result = await recognizeBookCover(stagedImage.blob);
+          openBookFormModal({
+            prefill: {
+              ...result,
+              coverImageId: stagedImage.id
+            }
+          });
+        } catch (err) {
+          let msg = err.message;
+          if (err.code === 'OFFLINE') msg = t('ai.offlineMsg');
+          else if (err.code === 'NO_API_KEY') msg = t('ai.noKeyMsg');
+          else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
+          else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
+          else if (err.code === 'NETWORK_ERROR') msg = t('ai.errNetwork');
+          else if (err.code === 'INVALID_JSON') msg = t('ai.errJson');
+          statusBox.innerHTML = `<div class="notice-box danger">${esc(msg)}</div>`;
+          runBtn.disabled = false;
+        }
+      });
+    }
+  );
+}
+
+function openBarcodeModal() {
+  const supported = isBarcodeDetectorSupported();
+  openModal(
+    t('barcode.title'),
+    `
+      <div class="stack-md">
+        ${!supported ? `<div class="notice-box">${esc(t('barcode.unsupported'))}</div>` : ''}
+        ${supported ? `<video id="isbn-video" playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#000;"></video>
+          <button type="button" class="btn btn-brass" id="btn-start-scan">${esc(t('barcode.startCamera'))}</button>` : ''}
+        <form id="manual-isbn-form" class="stack-sm">
+          <input class="input" name="isbn" placeholder="${esc(t('barcode.manualPlaceholder'))}" />
+          <button type="submit" class="btn btn-secondary">${esc(t('barcode.useIsbn'))}</button>
+        </form>
+      </div>
+    `,
+    (body) => {
+      const proceedWithIsbn = async (isbn) => {
+        const clean = String(isbn || '').replace(/[^0-9Xx]/g, '');
+        if (!isValidIsbn(clean)) {
+          showToast('Invalid ISBN (must be 10 or 13 digits)', 'error');
+          return;
+        }
+        const existing = await findBooksByIsbn(clean);
+        if (existing.length) {
+          showToast(`Existing book found: ${existing[0].title}`, 'info');
+          openBookDetailModal(existing[0].id);
+          return;
+        }
+        openBookFormModal({
+          prefill: clean.length === 13 ? { isbn13: clean } : { isbn10: clean }
+        });
+      };
+
+      body.querySelector('#manual-isbn-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        proceedWithIsbn(new FormData(e.target).get('isbn'));
+      });
+
+      body.querySelector('#btn-start-scan')?.addEventListener('click', async () => {
+        const video = body.querySelector('#isbn-video');
+        activeBarcodeStop = await startIsbnScanner(
+          video,
+          (isbn) => {
+            showToast(t('barcode.detected', { isbn }), 'success');
+            proceedWithIsbn(isbn);
+          },
+          () => showToast(t('barcode.unsupported'), 'error')
+        );
+      });
+    }
+  );
+}
+
+/* =========================================================
+   BOOTSTRAP & ROUTER
+   ========================================================= */
+async function renderCurrentRoute() {
+  const { route } = getRoute();
+  const main = document.getElementById('app-main');
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.route === route);
+  });
+
+  if (route === 'lobby') await renderLobby(main);
+  else if (route === 'library') await renderLibrary(main);
+  else if (route === 'wishlist') await renderWishlist(main);
+  else if (route === 'workshop') await renderWorkshop(main);
+}
+
+async function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.register('./sw.js');
+      reg.addEventListener('updatefound', () => {
+        const worker = reg.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+            worker.postMessage({ type: 'SKIP_WAITING' });
+          }
+        });
+      });
+    } catch {
+      // Non-fatal in non-HTTPS local preview contexts
+    }
+  }
+}
+
+async function boot() {
+  await initDatabase();
+  const settings = await getAllSettings();
+  applyMotionPreferences(settings);
+  document.documentElement.lang = getLang();
+  updateChromeText();
+  updateOfflineBanner();
+
+  window.addEventListener('online', updateOfflineBanner);
+  window.addEventListener('offline', updateOfflineBanner);
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.route));
+  });
+
+  document.getElementById('wax-seal-btn')?.addEventListener('click', openWaxSealMenu);
+  document.getElementById('modal-close')?.addEventListener('click', closeModal);
+  document.getElementById('modal-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'modal-backdrop') closeModal();
+  });
+
+  document.getElementById('quick-lang-toggle')?.addEventListener('click', () => {
+    toggleLang();
+    updateChromeText();
+    renderCurrentRoute();
+  });
+
+  initRouter();
+  onRouteChange(() => renderCurrentRoute());
+  await renderCurrentRoute();
+  registerServiceWorker();
+}
+
+boot();

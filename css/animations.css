@@ -1,0 +1,223 @@
+/* Subtle Magical Dust */
+.magical-dust {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dust);
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0.45;
+}
+
+.dust-mote {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--candle-amber);
+  box-shadow: 0 0 6px rgba(255, 167, 38, 0.7);
+  animation: floatDust 14s linear infinite;
+}
+
+@keyframes floatDust {
+  0% {
+    transform: translateY(0) translateX(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateY(-90px) translateX(18px);
+    opacity: 0;
+  }
+}
+
+/* Mechanical Owl Librarian States */
+.owl-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 170px;
+}
+
+.owl-svg {
+  width: 152px;
+  height: 152px;
+  overflow: visible;
+  transition: transform 0.35s ease;
+}
+
+.owl-svg .owl-heart {
+  animation: heartPulse 3.2s ease-in-out infinite;
+  transform-origin: 100px 124px;
+}
+
+.owl-svg .owl-gear {
+  animation: spinSlow 14s linear infinite;
+  transform-origin: 100px 124px;
+}
+
+/* 1. Idle */
+.owl-stage[data-state="idle"] .owl-body-group {
+  animation: owlFloat 4.2s ease-in-out infinite;
+}
+
+.owl-stage[data-state="idle"] .owl-eyelid {
+  animation: owlBlink 5.5s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* 2. Thinking */
+.owl-stage[data-state="thinking"] .owl-head-group {
+  animation: owlTilt 1.8s ease-in-out infinite;
+  transform-origin: 100px 72px;
+}
+
+.owl-stage[data-state="thinking"] .owl-pupils {
+  animation: owlScan 1.8s ease-in-out infinite;
+}
+
+.owl-stage[data-state="thinking"] .owl-gear {
+  animation: spinSlow 3s linear infinite;
+}
+
+/* 3. Flying */
+.owl-stage[data-state="flying"] .owl-body-group {
+  animation: owlFly 1.4s ease-in-out infinite;
+}
+
+.owl-stage[data-state="flying"] .owl-wing-left {
+  animation: wingLeft 0.45s ease-in-out infinite alternate;
+  transform-origin: 62px 104px;
+}
+
+.owl-stage[data-state="flying"] .owl-wing-right {
+  animation: wingRight 0.45s ease-in-out infinite alternate;
+  transform-origin: 138px 104px;
+}
+
+/* 4. Delivering */
+.owl-stage[data-state="delivering"] .owl-body-group {
+  animation: owlDeliver 0.9s ease-out forwards;
+}
+
+.owl-stage[data-state="delivering"] .owl-carried-book {
+  opacity: 1;
+  transition: opacity 0.3s ease;
+}
+
+.owl-carried-book {
+  opacity: 0;
+}
+
+/* 5. Happy */
+.owl-stage[data-state="happy"] .owl-body-group {
+  animation: owlHappy 0.7s ease-in-out 2;
+}
+
+/* 6. Sleeping */
+.owl-stage[data-state="sleeping"] .owl-eyelid {
+  transform: scaleY(1);
+  opacity: 1;
+}
+
+.owl-stage[data-state="sleeping"] .owl-body-group {
+  animation: owlBreathe 5s ease-in-out infinite;
+}
+
+@keyframes owlFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes owlBlink {
+  0%, 92%, 100% { opacity: 0; }
+  95%, 97% { opacity: 1; }
+}
+
+@keyframes owlTilt {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-7deg); }
+  70% { transform: rotate(6deg); }
+}
+
+@keyframes owlScan {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-3px); }
+  70% { transform: translateX(3px); }
+}
+
+@keyframes owlFly {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-18px) scale(1.03); }
+}
+
+@keyframes wingLeft {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-28deg); }
+}
+
+@keyframes wingRight {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(28deg); }
+}
+
+@keyframes owlDeliver {
+  0% { transform: translateY(-20px) scale(0.95); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes owlHappy {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  35% { transform: translateY(-8px) rotate(-4deg); }
+  70% { transform: translateY(-4px) rotate(4deg); }
+}
+
+@keyframes owlBreathe {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(0.97); }
+}
+
+@keyframes heartPulse {
+  0%, 100% { opacity: 0.78; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes spinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Reduced Motion & Disabled Animations */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .magical-dust {
+    display: none;
+  }
+}
+
+body.reduced-motion *,
+body.reduced-motion *::before,
+body.reduced-motion *::after,
+body.animations-off *,
+body.animations-off *::before,
+body.animations-off *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+body.reduced-motion .magical-dust,
+body.animations-off .magical-dust {
+  display: none !important;
+}

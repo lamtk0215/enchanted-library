@@ -1,0 +1,33 @@
+{
+  "name": "THE ENCHANTED LIBRARY",
+  "short_name": "Enchanted Lib",
+  "description": "Your Personal World of Knowledge. Private, offline-first personal magical library PWA.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#1B1410",
+  "theme_color": "#1B1410",
+  "lang": "zh-HK",
+  "categories": ["books", "productivity", "lifestyle"],
+  "icons": [
+    {
+      "src": "./assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

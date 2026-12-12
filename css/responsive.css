@@ -1,0 +1,43 @@
+/* Tablet & iPad */
+@media (min-width: 640px) {
+  .book-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .badge-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .modal-backdrop {
+    align-items: center;
+  }
+}
+
+/* Desktop */
+@media (min-width: 960px) {
+  .book-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .badge-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .bottom-nav {
+    max-width: 560px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    bottom: 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-brass-strong);
+    padding: 6px 12px;
+  }
+
+  .wax-seal-fab {
+    right: 28px;
+    bottom: 24px;
+  }
+}

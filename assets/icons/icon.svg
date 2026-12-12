@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#35251B"/>
+      <stop offset="100%" stop-color="#1B1410"/>
+    </radialGradient>
+    <linearGradient id="brass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E6C567"/>
+      <stop offset="50%" stop-color="#C59B27"/>
+      <stop offset="100%" stop-color="#8A6914"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFA726" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFA726" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="url(#brass)" stroke-width="8" stroke-opacity="0.7"/>
+  <circle cx="256" cy="256" r="150" fill="url(#glow)" opacity="0.22"/>
+  <!-- Open Enchanted Book -->
+  <path d="M112 328 C112 290, 175 274, 256 296 C337 274, 400 290, 400 328 L400 368 C337 346, 285 352, 256 372 C227 352, 175 346, 112 368 Z" fill="#EFE4CE" stroke="url(#brass)" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M256 296 L256 372" stroke="#8A6914" stroke-width="5"/>
+  <!-- Stylized Mechanical Owl Silhouette -->
+  <ellipse cx="256" cy="212" rx="66" ry="72" fill="#35251B" stroke="url(#brass)" stroke-width="8"/>
+  <path d="M196 154 L224 172 L208 188 Z" fill="url(#brass)"/>
+  <path d="M316 154 L288 172 L304 188 Z" fill="url(#brass)"/>
+  <!-- Round Scholar Glasses -->
+  <circle cx="228" cy="202" r="22" fill="#1B1410" stroke="url(#brass)" stroke-width="6"/>
+  <circle cx="284" cy="202" r="22" fill="#1B1410" stroke="url(#brass)" stroke-width="6"/>
+  <line x1="250" y1="202" x2="262" y2="202" stroke="url(#brass)" stroke-width="6"/>
+  <circle cx="228" cy="202" r="9" fill="#FFA726"/>
+  <circle cx="284" cy="202" r="9" fill="#FFA726"/>
+  <polygon points="256,216 246,232 266,232" fill="url(#brass)"/>
+  <!-- Clockwork Heart -->
+  <circle cx="256" cy="256" r="14" fill="#FFA726" stroke="url(#brass)" stroke-width="4"/>
+</svg>
