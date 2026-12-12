@@ -3,10 +3,15 @@ import { DEFAULT_LOCATIONS, DEFAULT_PLATFORMS } from './copies.js';
 
 // Kept strictly in localStorage, never in IndexedDB settings, never exported in backups, never logged.
 const GEMINI_KEY_STORAGE = 'enchanted_library_gemini_key_local';
+const GEMINI_MODEL_STORAGE = 'enchanted_library_gemini_model_local';
+const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+export const DEFAULT_GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export const DEFAULT_SETTINGS = {
-  geminiModel: 'gemini-2.5-flash',
-  geminiEndpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
+  geminiModel: DEFAULT_GEMINI_MODEL,
+  geminiEndpoint: DEFAULT_GEMINI_ENDPOINT,
   animationsEnabled: true,
   reducedMotion: false,
   soundEnabled: false,
@@ -16,12 +21,32 @@ export const DEFAULT_SETTINGS = {
 };
 
 export async function getSetting(key) {
+  if (key === 'geminiModel' && typeof localStorage !== 'undefined') {
+    const localVal = localStorage.getItem(GEMINI_MODEL_STORAGE);
+    if (localVal && localVal.trim()) return localVal.trim();
+  }
+  if (key === 'geminiEndpoint' && typeof localStorage !== 'undefined') {
+    const localVal = localStorage.getItem(GEMINI_ENDPOINT_STORAGE);
+    if (localVal && localVal.trim()) return localVal.trim();
+  }
   const row = await db.settings.get(key);
   if (row !== undefined) return row.value;
   return DEFAULT_SETTINGS[key];
 }
 
 export async function setSetting(key, value) {
+  if (key === 'geminiModel' && typeof localStorage !== 'undefined') {
+    const clean = String(value || '').trim() || DEFAULT_GEMINI_MODEL;
+    localStorage.setItem(GEMINI_MODEL_STORAGE, clean);
+    await db.settings.put({ key, value: clean });
+    return clean;
+  }
+  if (key === 'geminiEndpoint' && typeof localStorage !== 'undefined') {
+    const clean = String(value || '').trim() || DEFAULT_GEMINI_ENDPOINT;
+    localStorage.setItem(GEMINI_ENDPOINT_STORAGE, clean);
+    await db.settings.put({ key, value: clean });
+    return clean;
+  }
   await db.settings.put({ key, value });
   return value;
 }
@@ -34,12 +59,18 @@ export async function getAllSettings() {
     if (r.key === 'geminiApiKey' || r.key === 'apiKey') continue;
     out[r.key] = r.value;
   }
+  if (typeof localStorage !== 'undefined') {
+    const localModel = localStorage.getItem(GEMINI_MODEL_STORAGE);
+    const localEndpoint = localStorage.getItem(GEMINI_ENDPOINT_STORAGE);
+    if (localModel && localModel.trim()) out.geminiModel = localModel.trim();
+    if (localEndpoint && localEndpoint.trim()) out.geminiEndpoint = localEndpoint.trim();
+  }
   return out;
 }
 
 export function getGeminiApiKey() {
   try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+    return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
   } catch {
     return '';
   }

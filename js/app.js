@@ -1362,18 +1362,26 @@ async function renderWorkshop(main) {
     setGeminiApiKey(val);
     main.querySelector('#ws-api-key').value = '';
     showToast(t('workshop.keySaved'), 'success');
-    renderWorkshop(main);
+    const keyLabel = main.querySelector('#ws-api-key')?.closest('.field')?.querySelector('label');
+    if (keyLabel && !keyLabel.querySelector('.chip-olive')) {
+      keyLabel.insertAdjacentHTML('beforeend', ' <span class="chip chip-olive">Configured</span>');
+    }
   });
 
   main.querySelector('#btn-remove-key')?.addEventListener('click', () => {
     removeGeminiApiKey();
     showToast(t('workshop.keyRemoved'), 'info');
-    renderWorkshop(main);
+    main.querySelector('#ws-api-key')?.closest('.field')?.querySelector('.chip-olive')?.remove();
   });
 
   main.querySelector('#btn-save-ai-cfg')?.addEventListener('click', async () => {
-    await setSetting('geminiModel', main.querySelector('#ws-model').value.trim() || 'gemini-2.5-flash');
-    await setSetting('geminiEndpoint', main.querySelector('#ws-endpoint').value.trim() || 'https://generativelanguage.googleapis.com/v1beta/models');
+    const model = main.querySelector('#ws-model').value.trim() || 'gemini-flash-latest';
+    const endpoint =
+      main.querySelector('#ws-endpoint').value.trim() || 'https://generativelanguage.googleapis.com/v1beta/models';
+    await setSetting('geminiModel', model);
+    await setSetting('geminiEndpoint', endpoint);
+    main.querySelector('#ws-model').value = model;
+    main.querySelector('#ws-endpoint').value = endpoint;
     showToast(t('app.save'), 'success');
   });
 

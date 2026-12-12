@@ -84,19 +84,20 @@ export async function recognizeBookCover(imageBlob, { fetchImpl = fetch } = {}) 
     throw new GeminiError('OFFLINE', 'Offline — AI recognition unavailable');
   }
 
-  const apiKey = getGeminiApiKey();
+  const apiKey = getGeminiApiKey().trim();
   if (!apiKey) {
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
 
-  const model = (await getSetting('geminiModel')) || 'gemini-2.5-flash';
-  const baseEndpoint =
-    (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models';
+  const model = String((await getSetting('geminiModel')) || 'gemini-flash-latest').trim();
+  const baseUrl = String(
+    (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
+  ).trim();
 
   const base64Data = await blobToBase64(imageBlob);
   const mimeType = imageBlob.type || 'image/jpeg';
 
-  const url = `${baseEndpoint.replace(/\/$/, '')}/${encodeURIComponent(model)}:generateContent`;
+  const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
 
   let response;
   try {
@@ -104,7 +105,7 @@ export async function recognizeBookCover(imageBlob, { fetchImpl = fetch } = {}) 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
+        'X-goog-api-key': apiKey
       },
       body: JSON.stringify({
         contents: [
