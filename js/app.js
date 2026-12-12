@@ -1629,7 +1629,7 @@ function openAiCaptureModal(useCamera = false) {
         runBtn.disabled = true;
         statusBox.innerHTML = `<div class="notice-box">🦉 ${esc(t('ai.recognizing'))}</div>`;
         try {
-          const result = await recognizeBookCover(stagedImage.blob, {
+          const result = await recognizeBookCover(stagedImage.aiBlob || stagedImage.blob, {
             onRetry: ({ attempt, maxRetries }) => {
               statusBox.innerHTML = `<div class="notice-box">⏳ ${esc(t('ai.retrying', { attempt, max: maxRetries }))}</div>`;
             }

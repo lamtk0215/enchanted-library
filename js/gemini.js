@@ -134,6 +134,8 @@ export async function recognizeBookCover(
   const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
   const requestInit = {
     method: 'POST',
+    keepalive: false,
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'X-goog-api-key': apiKey
@@ -154,7 +156,10 @@ export async function recognizeBookCover(
       ],
       generationConfig: {
         temperature: 0.1,
-        responseMimeType: 'application/json'
+        responseMimeType: 'application/json',
+        thinkingConfig: {
+          thinkingBudget: 0
+        }
       }
     })
   };

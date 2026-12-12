@@ -54,10 +54,12 @@ async function resizeImage(img, maxWidth, quality) {
  */
 export async function compressCoverImage(fileOrBlob) {
   const img = await loadImageFromBlob(fileOrBlob);
-  const cover = await resizeImage(img, 400, 0.82);
-  const thumb = await resizeImage(img, 160, 0.72);
+  const cover = await resizeImage(img, 400, 0.8);
+  const ai = await resizeImage(img, 320, 0.68);
+  const thumb = await resizeImage(img, 160, 0.7);
   return {
     blob: cover.blob,
+    aiBlob: ai.blob,
     thumbBlob: thumb.blob,
     dataUrl: cover.dataUrl,
     thumbDataUrl: thumb.dataUrl,
@@ -86,7 +88,7 @@ export async function saveBookImage(fileOrBlob, bookId = null, type = 'cover') {
   if (record.thumbDataUrl) {
     thumbUrlCache.set(record.id, record.thumbDataUrl);
   }
-  return record;
+  return { ...record, aiBlob: compressed.aiBlob };
 }
 
 export async function linkImageToBook(imageId, bookId) {
