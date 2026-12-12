@@ -90,7 +90,9 @@ export function normalizeCopyInput(data = {}) {
     expectedReturnDate: format === 'physical' && data.isBorrowed ? (data.expectedReturnDate || null) : null,
     // Digital fields
     platform: format === 'digital' ? String(data.platform || 'Apple Books').trim() : '',
-    digitalUrl: format === 'digital' ? String(data.digitalUrl || '').trim() : ''
+    digitalUrl: format === 'digital' ? String(data.digitalUrl || '').trim() : '',
+    // Reading reminder (only for unread / reading)
+    reminderTime: status !== 'completed' ? String(data.reminderTime || '').trim() : ''
   };
 }
 

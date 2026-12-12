@@ -572,6 +572,7 @@ async function openBookDetailModal(bookId) {
                           <span class="chip">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
                           <span class="chip chip-olive">${esc(t(`book.${c.status}`))}</span>
                           ${c.rating ? `<span class="chip chip-amber">★ ${c.rating}/5</span>` : ''}
+                          ${c.reminderTime && c.status !== 'completed' ? `<span class="chip">⏰ ${esc(c.reminderTime)}</span>` : ''}
                         </div>
                         <div class="row-wrap">
                           <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}">${esc(t('app.edit'))}</button>
@@ -1287,11 +1288,57 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   );
 }
 
+function downloadReadingReminderIcs(bookTitle, timeStr) {
+  const [hh, mm] = String(timeStr || '21:00').split(':').map((n) => Number(n) || 0);
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0);
+  if (start <= now) start.setDate(start.getDate() + 1);
+  const pad = (n) => String(n).padStart(2, '0');
+  const dtStart = `${start.getFullYear()}${pad(start.getMonth() + 1)}${pad(start.getDate())}T${pad(hh)}${pad(mm)}00`;
+  const endMin = hh * 60 + mm + 30;
+  const dtEnd = `${start.getFullYear()}${pad(start.getMonth() + 1)}${pad(start.getDate())}T${pad(Math.floor(endMin / 60) % 24)}${pad(endMin % 60)}00`;
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Pocket Library//Reading Reminder//EN',
+    'BEGIN:VEVENT',
+    `UID:pocket-lib-${Date.now()}@local`,
+    `DTSTART:${dtStart}`,
+    `DTEND:${dtEnd}`,
+    'RRULE:FREQ=DAILY',
+    `SUMMARY:📖 閱讀提醒：${bookTitle}`,
+    'DESCRIPTION:Pocket Library 每日閱讀提醒',
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:📖 係時候睇《${bookTitle}》啦！`,
+    'TRIGGER:PT0M',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n');
+
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `reading-reminder.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 async function openCopyFormModal(bookId, copy = null) {
-  const [locations, platforms] = await Promise.all([getAvailableLocations(), getAvailablePlatforms()]);
+  const [locations, platforms, parentBook] = await Promise.all([
+    getAvailableLocations(),
+    getAvailablePlatforms(),
+    getBookById(bookId)
+  ]);
   const lang = getLang();
   const initialLoc = copy?.location || (copy?.isBorrowed ? 'Lent out' : 'Study');
   const isInitiallyLent = initialLoc === 'Lent out';
+  const isInitiallyCompleted = copy?.status === 'completed';
 
   openModal(
     copy ? t('app.edit') : t('library.addCopy'),
@@ -1307,11 +1354,24 @@ async function openCopyFormModal(bookId, copy = null) {
           </div>
           <div class="field">
             <label>${esc(t('book.status'))}</label>
-            <select class="select" name="status">
+            <select class="select" name="status" id="copy-status-select">
               <option value="unread" ${copy?.status === 'unread' ? 'selected' : ''}>${esc(t('book.unread'))}</option>
               <option value="reading" ${copy?.status === 'reading' ? 'selected' : ''}>${esc(t('book.reading'))}</option>
               <option value="completed" ${copy?.status === 'completed' ? 'selected' : ''}>${esc(t('book.completed'))}</option>
             </select>
+          </div>
+        </div>
+        <div class="wood-panel stack-sm" id="copy-reminder-wrap" style="padding:12px;" ${isInitiallyCompleted ? 'hidden' : ''}>
+          <div class="row-between">
+            <label for="copy-reminder-time" style="font-weight:600;color:var(--brass-bright);">⏰ ${lang === 'zh-HK' ? '每日閱讀提醒鬧鐘' : 'Daily Reading Alarm'}</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-reminder" style="min-height:30px;padding:2px 8px;">✕</button>
+          </div>
+          <div class="grid-2" style="align-items:center;">
+            <input class="input" type="time" id="copy-reminder-time" name="reminderTime" value="${esc(copy?.reminderTime || '')}" />
+            <button type="button" class="btn btn-brass btn-sm" id="btn-add-ics-alarm">📅 ${lang === 'zh-HK' ? '加入 iPhone 鬧鐘' : 'Add iPhone Alarm'}</button>
+          </div>
+          <div style="font-size:0.74rem;color:var(--text-muted);">
+            ${esc(lang === 'zh-HK' ? '適用於「未讀」或「閱讀中」書籍；點擊「加入 iPhone 鬧鐘」可同步至系統日曆準時響鬧。' : 'Available for Unread or Reading books. Tap Add iPhone Alarm to sync a native daily reminder.')}
           </div>
         </div>
         <div class="grid-2">
@@ -1380,10 +1440,13 @@ async function openCopyFormModal(bookId, copy = null) {
     `,
     (body) => {
       const fmtSel = body.querySelector('#copy-format-select');
+      const statusSel = body.querySelector('#copy-status-select');
       const locSel = body.querySelector('#copy-location-select');
       const physFields = body.querySelector('#copy-physical-fields');
       const digFields = body.querySelector('#copy-digital-fields');
       const lentFields = body.querySelector('#copy-lent-fields');
+      const reminderWrap = body.querySelector('#copy-reminder-wrap');
+      const reminderInput = body.querySelector('#copy-reminder-time');
       const ratingSlider = body.querySelector('#copy-rating-slider');
       const ratingDisplay = body.querySelector('#copy-rating-display');
 
@@ -1400,14 +1463,31 @@ async function openCopyFormModal(bookId, copy = null) {
         }
       });
 
+      body.querySelector('#btn-clear-reminder')?.addEventListener('click', () => {
+        if (reminderInput) reminderInput.value = '';
+      });
+
+      body.querySelector('#btn-add-ics-alarm')?.addEventListener('click', async () => {
+        const timeVal = reminderInput?.value || '21:00';
+        if (reminderInput && !reminderInput.value) reminderInput.value = timeVal;
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          Notification.requestPermission().catch(() => {});
+        }
+        downloadReadingReminderIcs(parentBook?.title || 'Book', timeVal);
+        showToast(lang === 'zh-HK' ? `已產生每日 ${timeVal} 閱讀提醒鬧鐘檔` : `Daily ${timeVal} alarm file generated`, 'success');
+      });
+
       const syncCopyFields = () => {
         const isDig = fmtSel?.value === 'digital';
+        const isDone = statusSel?.value === 'completed';
         if (physFields) physFields.hidden = isDig;
         if (digFields) digFields.hidden = !isDig;
         if (lentFields) lentFields.hidden = isDig || locSel?.value !== 'Lent out';
+        if (reminderWrap) reminderWrap.hidden = isDone;
       };
 
       fmtSel?.addEventListener('change', syncCopyFields);
+      statusSel?.addEventListener('change', syncCopyFields);
       locSel?.addEventListener('change', syncCopyFields);
       syncCopyFields();
 
@@ -1416,11 +1496,12 @@ async function openCopyFormModal(bookId, copy = null) {
         e.preventDefault();
         const fd = new FormData(e.target);
         const location = fd.get('location');
+        const status = fd.get('status');
         const isBorrowed = fd.get('format') !== 'digital' && location === 'Lent out';
         const rawRating = Number(fd.get('rating'));
         const payload = {
           format: fd.get('format'),
-          status: fd.get('status'),
+          status,
           currentPage: Number(fd.get('currentPage')) || 0,
           totalPages: Number(fd.get('totalPages')) || 0,
           rating: rawRating >= 1 && rawRating <= 5 ? Math.round(rawRating * 10) / 10 : null,
@@ -1429,7 +1510,8 @@ async function openCopyFormModal(bookId, copy = null) {
           isBorrowed,
           borrower: isBorrowed ? fd.get('borrower') : '',
           expectedReturnDate: isBorrowed ? (fd.get('expectedReturnDate') || null) : null,
-          digitalUrl: fd.get('digitalUrl')
+          digitalUrl: fd.get('digitalUrl'),
+          reminderTime: status !== 'completed' ? String(fd.get('reminderTime') || '').trim() : ''
         };
         try {
           if (copy) await updateCopy(copy.id, payload);
