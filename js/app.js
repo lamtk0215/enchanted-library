@@ -576,7 +576,7 @@ async function openBookDetailModal(bookId) {
                         <div class="row-wrap">
                           ${
                             c.status !== 'completed'
-                              ? `<button type="button" class="btn btn-secondary btn-sm" data-alarm-copy="${esc(c.id)}" title="${getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Alarm'}">⏰${formatReminderBadge(c, getLang())}</button>`
+                              ? `<button type="button" class="btn btn-secondary btn-sm" data-alarm-copy="${esc(c.id)}" title="${getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder'}">🔔${formatReminderBadge(c, getLang())}</button>`
                               : ''
                           }
                           <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}">${esc(t('app.edit'))}</button>
@@ -586,8 +586,8 @@ async function openBookDetailModal(bookId) {
                       <div style="font-size:0.84rem;margin:8px 0;color:var(--text-secondary);">
                         ${
                           c.format === 'physical'
-                            ? `📍 ${esc(c.location || '—')}${c.isBorrowed ? ` · 🤝 ${esc(t('book.borrowed'))}: ${esc(c.borrower)}` : ''}`
-                            : `📲 ${esc(c.platform || '—')}${c.digitalUrl ? ` · <a href="${esc(c.digitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
+                            ? `📍 ${esc(getLocationLabel(c.location, getLang()))}${c.isBorrowed ? ` · 🤝 ${esc(t('book.borrowed'))}: ${esc(c.borrower)}` : ''}`
+                            : `📲 ${esc(getPlatformLabel(c.platform, getLang()))}${c.digitalUrl ? ` · <a href="${esc(c.digitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
                         }
                       </div>
                       <div class="row-between" style="font-size:0.8rem;margin-bottom:4px;">
@@ -1391,7 +1391,7 @@ function openReminderModal(book, copy) {
   };
 
   openModal(
-    lang === 'zh-HK' ? '⏰ 設定閱讀提醒' : '⏰ Set Reading Reminder',
+    lang === 'zh-HK' ? '🔔 設定閱讀提醒' : '🔔 Set Reading Reminder',
     `
       <form id="reminder-form" class="stack-md">
         <div style="font-size:0.88rem;color:var(--text-secondary);">📖 ${esc(book.title)}</div>
