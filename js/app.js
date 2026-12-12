@@ -100,17 +100,39 @@ function updateOfflineBanner() {
   pill.hidden = navigator.onLine !== false;
 }
 
+function renderCoverPlaceholder(title, author = '', compact = false) {
+  return `<div class="book-spine-placeholder">
+    <span style="font-size:${compact ? '1rem' : '1.25rem'};opacity:0.85;" aria-hidden="true">📖</span>
+    <span class="spine-title" ${compact ? 'style="font-size:0.7rem;"' : ''}>${esc(title)}</span>
+    ${author && !compact ? `<span style="font-size:0.7rem;color:var(--brass-bright);">${esc(author)}</span>` : ''}
+  </div>`;
+}
+
 function attachLazyThumbnails(container) {
   if (thumbObserver) thumbObserver.disconnect();
-  const imgs = container.querySelectorAll('img[data-thumb-id]');
-  if (!imgs.length) return;
+  const boxes = container.querySelectorAll('[data-cover-id]');
+  if (!boxes.length) return;
 
-  const loadImg = async (img) => {
-    const id = img.dataset.thumbId;
-    if (!id || img.dataset.loaded) return;
-    img.dataset.loaded = '1';
-    const url = await getThumbnailUrl(id);
-    if (url) img.src = url;
+  const loadBox = async (box) => {
+    const id = box.dataset.coverId;
+    if (!id || box.dataset.loaded) return;
+    box.dataset.loaded = '1';
+    try {
+      const url = await getThumbnailUrl(id);
+      if (!url) return;
+      const img = document.createElement('img');
+      img.alt = box.dataset.coverAlt || '';
+      img.onload = () => {
+        box.innerHTML = '';
+        box.appendChild(img);
+      };
+      img.onerror = () => {
+        // Keep vintage book placeholder on load failure
+      };
+      img.src = url;
+    } catch {
+      // Keep vintage book placeholder on error
+    }
   };
 
   if ('IntersectionObserver' in window) {
@@ -118,16 +140,16 @@ function attachLazyThumbnails(container) {
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
-            loadImg(entry.target);
+            loadBox(entry.target);
             thumbObserver.unobserve(entry.target);
           }
         }
       },
       { rootMargin: '160px' }
     );
-    imgs.forEach((img) => thumbObserver.observe(img));
+    boxes.forEach((box) => thumbObserver.observe(box));
   } else {
-    imgs.forEach(loadImg);
+    boxes.forEach(loadBox);
   }
 }
 
@@ -186,12 +208,8 @@ async function renderLobby(main) {
           rec
             ? `
           <div style="display:grid;grid-template-columns:68px 1fr;gap:12px;align-items:start;">
-            <div class="book-cover-box" style="width:68px;border-radius:6px;">
-              ${
-                rec.book.coverImageId
-                  ? `<img data-thumb-id="${esc(rec.book.coverImageId)}" alt="${esc(rec.book.title)}" />`
-                  : `<div class="book-spine-placeholder"><span class="spine-title">${esc(rec.book.title)}</span></div>`
-              }
+            <div class="book-cover-box" style="width:68px;border-radius:6px;" ${rec.book.coverImageId ? `data-cover-id="${esc(rec.book.coverImageId)}" data-cover-alt="${esc(rec.book.title)}"` : ''}>
+              ${renderCoverPlaceholder(rec.book.title, '', true)}
             </div>
             <div class="stack-sm">
               <div style="font-family:var(--font-serif);font-weight:700;font-size:1.05rem;">${esc(rec.book.title)}</div>
@@ -410,15 +428,8 @@ async function renderLibrary(main) {
                   const prog = primary ? calculateProgress(primary.currentPage, primary.totalPages) : 0;
                   return `
                   <button type="button" class="book-card" data-book-id="${esc(book.id)}">
-                    <div class="book-cover-box">
-                      ${
-                        book.coverImageId
-                          ? `<img data-thumb-id="${esc(book.coverImageId)}" alt="${esc(book.title)}" loading="lazy" />`
-                          : `<div class="book-spine-placeholder">
-                              <span class="spine-title">${esc(book.title)}</span>
-                              <span style="font-size:0.7rem;color:var(--brass-bright);">${esc((book.authors || [])[0] || '')}</span>
-                            </div>`
-                      }
+                    <div class="book-cover-box" ${book.coverImageId ? `data-cover-id="${esc(book.coverImageId)}" data-cover-alt="${esc(book.title)}"` : ''}>
+                      ${renderCoverPlaceholder(book.title, (book.authors || [])[0] || '')}
                     </div>
                     <div class="book-card-body">
                       <div class="book-title">${esc(book.title)}</div>
@@ -439,12 +450,8 @@ async function renderLibrary(main) {
                   const primary = copies[0];
                   return `
                   <button type="button" class="book-list-item" data-book-id="${esc(book.id)}">
-                    <div class="book-cover-box">
-                      ${
-                        book.coverImageId
-                          ? `<img data-thumb-id="${esc(book.coverImageId)}" alt="${esc(book.title)}" loading="lazy" />`
-                          : `<div class="book-spine-placeholder"><span class="spine-title" style="font-size:0.7rem;">${esc(book.title)}</span></div>`
-                      }
+                    <div class="book-cover-box" ${book.coverImageId ? `data-cover-id="${esc(book.coverImageId)}" data-cover-alt="${esc(book.title)}"` : ''}>
+                      ${renderCoverPlaceholder(book.title, '', true)}
                     </div>
                     <div class="stack-sm" style="min-width:0;">
                       <div class="book-title">${esc(book.title)}</div>
@@ -535,11 +542,11 @@ async function openBookDetailModal(bookId) {
         ${book.needsReview ? `<div class="notice-box">⚠️ ${esc(t('library.needsReview'))}</div>` : ''}
 
         <div style="display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:start;">
-          <div class="book-cover-box" style="width:96px;border-radius:8px;">
+          <div class="book-cover-box" id="detail-cover-box" style="width:96px;border-radius:8px;">
             ${
               coverUrl
-                ? `<img src="${coverUrl}" alt="${esc(book.title)}" />`
-                : `<div class="book-spine-placeholder"><span class="spine-title">${esc(book.title)}</span></div>`
+                ? `<img src="${coverUrl}" alt="${esc(book.title)}" id="detail-cover-img" />`
+                : renderCoverPlaceholder(book.title, '', true)
             }
           </div>
           <div class="stack-sm">
@@ -653,6 +660,13 @@ async function openBookDetailModal(bookId) {
       </div>
     `,
     (body) => {
+      const detailImg = body.querySelector('#detail-cover-img');
+      if (detailImg) {
+        detailImg.onerror = () => {
+          const box = body.querySelector('#detail-cover-box');
+          if (box) box.innerHTML = renderCoverPlaceholder(book.title, '', true);
+        };
+      }
       body.querySelector('#btn-edit-book')?.addEventListener('click', () => openBookFormModal({ book }));
       body.querySelector('#btn-add-copy')?.addEventListener('click', () => openCopyFormModal(book.id));
 
@@ -730,12 +744,32 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const lang = getLang();
   const data = book || prefill;
   let uploadedImageId = data.coverImageId || null;
+  const initialCoverUrl = uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null;
 
   openModal(
     book ? t('library.editBook') : t('addMenu.manualEntry'),
     `
       <form id="book-form" class="stack-md">
         ${data.needsReview ? `<div class="notice-box">⚠️ ${esc(t('ai.lowConfidence'))}</div>` : ''}
+        <div class="field">
+          <label>${esc(t('book.cover'))}</label>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="book-cover-box" id="book-form-cover-preview" style="width:68px;border-radius:8px;flex-shrink:0;">
+              ${
+                initialCoverUrl
+                  ? `<img src="${initialCoverUrl}" alt="${esc(data.title || 'Cover')}" />`
+                  : renderCoverPlaceholder(data.title || 'Book', '', true)
+              }
+            </div>
+            <div class="stack-sm" style="flex:1;">
+              <label class="btn btn-secondary btn-sm" for="book-cover-input" style="cursor:pointer;">
+                📷 ${lang === 'zh-HK' ? '更換／上傳封面圖片' : 'Replace / Upload Cover Image'}
+              </label>
+              <input class="sr-only" type="file" id="book-cover-input" accept="image/*" />
+              <span style="font-size:0.75rem;color:var(--text-muted);">${lang === 'zh-HK' ? '自動壓縮至約 400px 並永久儲存於本機資料庫' : 'Auto-compressed to ~400px and saved locally'}</span>
+            </div>
+          </div>
+        </div>
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
           <input class="input" name="title" value="${esc(data.title || '')}" required />
@@ -783,10 +817,6 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
             <label>${esc(t('book.subcategory'))}</label>
             <input class="input" name="subcategory" value="${esc(data.subcategory || '')}" />
           </div>
-        </div>
-        <div class="field">
-          <label>${esc(t('book.cover'))}</label>
-          <input class="input" type="file" id="book-cover-input" accept="image/*" />
         </div>
         <div class="field">
           <label>${esc(t('book.description'))}</label>
@@ -847,9 +877,17 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
       body.querySelector('#book-cover-input')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        const saved = await saveBookImage(file, book?.id || null);
-        uploadedImageId = saved.id;
-        showToast('Cover compressed & staged', 'success');
+        try {
+          const saved = await saveBookImage(file, book?.id || null);
+          uploadedImageId = saved.id;
+          const previewBox = body.querySelector('#book-form-cover-preview');
+          if (previewBox && saved.dataUrl) {
+            previewBox.innerHTML = `<img src="${saved.dataUrl}" alt="Cover preview" />`;
+          }
+          showToast(lang === 'zh-HK' ? '封面已壓縮並儲存' : 'Cover compressed & saved', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
       });
 
       body.querySelector('#book-form')?.addEventListener('submit', async (e) => {
@@ -1575,7 +1613,7 @@ function openAiCaptureModal(useCamera = false) {
         if (!file) return;
         try {
           stagedImage = await saveBookImage(file, null);
-          const url = URL.createObjectURL(stagedImage.blob);
+          const url = stagedImage.dataUrl;
           previewBox.innerHTML = `
             <img src="${url}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
             <p style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">${esc(t('ai.previewHint'))}</p>

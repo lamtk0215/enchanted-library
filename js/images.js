@@ -2,17 +2,6 @@ import { db, generateId, nowISO } from './database.js';
 
 const thumbUrlCache = new Map();
 
-function supportsWebP() {
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = 2;
-    canvas.height = 2;
-    return canvas.toDataURL('image/webp').startsWith('data:image/webp');
-  } catch {
-    return false;
-  }
-}
-
 function loadImageFromBlob(blob) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
@@ -29,7 +18,7 @@ function loadImageFromBlob(blob) {
   });
 }
 
-async function resizeImageToBlob(img, maxWidth, mimeType, quality) {
+async function resizeImage(img, maxWidth, quality) {
   const ratio = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
   const width = Math.max(1, Math.round(img.naturalWidth * ratio));
   const height = Math.max(1, Math.round(img.naturalHeight * ratio));
@@ -38,35 +27,43 @@ async function resizeImageToBlob(img, maxWidth, mimeType, quality) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#1B1410';
+  ctx.fillRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
 
-  return new Promise((resolve, reject) => {
+  const mimeType = 'image/jpeg';
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const blob = await new Promise((resolve, reject) => {
     canvas.toBlob(
-      (blob) => {
-        if (blob) resolve({ blob, width, height, mimeType });
+      (b) => {
+        if (b) resolve(b);
         else reject(new Error('Image compression failed'));
       },
       mimeType,
       quality
     );
   });
+
+  return { blob, dataUrl, width, height, mimeType };
 }
 
 /**
  * Compresses an uploaded/captured image to ~400px width (cover) and ~160px width (thumbnail),
- * preserving aspect ratio and using WebP when supported (JPEG fallback).
+ * preserving aspect ratio as JPEG and producing persistent data:image/jpeg;base64 URLs
+ * so iPhone Safari IndexedDB never loses cover images.
  */
 export async function compressCoverImage(fileOrBlob) {
   const img = await loadImageFromBlob(fileOrBlob);
-  const mimeType = supportsWebP() ? 'image/webp' : 'image/jpeg';
-  const cover = await resizeImageToBlob(img, 400, mimeType, 0.82);
-  const thumb = await resizeImageToBlob(img, 160, mimeType, 0.72);
+  const cover = await resizeImage(img, 400, 0.82);
+  const thumb = await resizeImage(img, 160, 0.72);
   return {
     blob: cover.blob,
     thumbBlob: thumb.blob,
+    dataUrl: cover.dataUrl,
+    thumbDataUrl: thumb.dataUrl,
     width: cover.width,
     height: cover.height,
-    mimeType
+    mimeType: cover.mimeType
   };
 }
 
@@ -79,11 +76,16 @@ export async function saveBookImage(fileOrBlob, bookId = null, type = 'cover') {
     mimeType: compressed.mimeType,
     width: compressed.width,
     height: compressed.height,
+    dataUrl: compressed.dataUrl,
+    thumbDataUrl: compressed.thumbDataUrl,
     blob: compressed.blob,
     thumbBlob: compressed.thumbBlob,
     createdAt: nowISO()
   };
   await db.book_images.add(record);
+  if (record.thumbDataUrl) {
+    thumbUrlCache.set(record.id, record.thumbDataUrl);
+  }
   return record;
 }
 
@@ -98,34 +100,44 @@ export async function getImageRecord(imageId) {
 }
 
 /**
- * Returns a cached ObjectURL for a lightweight thumbnail (for 500+ book grids).
+ * Returns a persistent data: URL for a lightweight thumbnail (for 500+ book grids).
  */
 export async function getThumbnailUrl(imageId) {
   if (!imageId) return null;
   if (thumbUrlCache.has(imageId)) return thumbUrlCache.get(imageId);
   const rec = await db.book_images.get(imageId);
   if (!rec) return null;
-  const targetBlob = rec.thumbBlob || rec.blob;
-  if (!targetBlob) return null;
-  const url = URL.createObjectURL(targetBlob);
-  thumbUrlCache.set(imageId, url);
-  return url;
+
+  let dataUrl = rec.thumbDataUrl || rec.dataUrl || null;
+  if (!dataUrl) {
+    const targetBlob = rec.thumbBlob || rec.blob;
+    if (targetBlob) {
+      const b64 = await blobToBase64(targetBlob);
+      dataUrl = `data:${rec.mimeType || 'image/jpeg'};base64,${b64}`;
+    }
+  }
+  if (dataUrl) {
+    thumbUrlCache.set(imageId, dataUrl);
+  }
+  return dataUrl;
 }
 
 /**
- * Returns a fresh ObjectURL for the 400px cover image (caller should revoke when done if needed).
+ * Returns a persistent data: URL for the 400px cover image.
  */
 export async function getFullCoverUrl(imageId) {
   if (!imageId) return null;
   const rec = await db.book_images.get(imageId);
-  if (!rec || !rec.blob) return null;
-  return URL.createObjectURL(rec.blob);
+  if (!rec) return null;
+  if (rec.dataUrl) return rec.dataUrl;
+  if (rec.blob) {
+    const b64 = await blobToBase64(rec.blob);
+    return `data:${rec.mimeType || 'image/jpeg'};base64,${b64}`;
+  }
+  return null;
 }
 
 export function clearThumbnailCache() {
-  for (const url of thumbUrlCache.values()) {
-    URL.revokeObjectURL(url);
-  }
   thumbUrlCache.clear();
 }
 
