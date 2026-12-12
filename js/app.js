@@ -9,7 +9,7 @@ import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLo
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
 import { compressCoverImage, saveCompressedBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl, clearThumbnailCache, cleanupOrphanImagesAndCaches } from './images.js';
-import { recognizeBookCover } from './gemini.js';
+import { recognizeBookCover, summarizeBookKeyPointsWithAI } from './gemini.js';
 import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
 import { evaluateAchievements } from './achievements.js';
@@ -637,6 +637,48 @@ async function openBookDetailModal(bookId) {
             )
             .join('')}
         </div>
+
+        <!-- Online Book Synopsis -->
+        <div class="wood-panel stack-sm">
+          <div class="row-between">
+            <h4 style="color:var(--brass-bright);">🌐 ${getLang() === 'zh-HK' ? '網上書籍簡介' : 'Online Book Synopsis'}</h4>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-fetch-synopsis">
+              🔍 ${getLang() === 'zh-HK' ? '網上搜尋簡介' : 'Search Online'}
+            </button>
+          </div>
+          <div id="detail-synopsis-box" style="font-size:0.88rem;color:var(--text-secondary);white-space:pre-wrap;">
+            ${
+              book.onlineSynopsis
+                ? esc(book.onlineSynopsis)
+                : `<span style="color:var(--text-muted);">${esc(getLang() === 'zh-HK' ? '尚未搜尋網上簡介，點擊右上按鈕即可查詢。' : 'No online synopsis fetched yet. Tap Search Online above.')}</span>`
+            }
+          </div>
+        </div>
+
+        <!-- AI 5 Key Takeaways (Clearly Labeled as AI Summary) -->
+        <div class="wood-panel stack-sm">
+          <div class="row-between">
+            <div class="row-wrap">
+              <h4 style="color:var(--brass-bright);">✨ ${getLang() === 'zh-HK' ? '本書五大重點' : '5 Key Takeaways'}</h4>
+              <span class="chip chip-amber">${getLang() === 'zh-HK' ? 'AI 總結' : 'AI Summary'}</span>
+            </div>
+            <button type="button" class="btn btn-brass btn-sm" id="btn-ai-keypoints">
+              ✨ ${getLang() === 'zh-HK' ? 'AI 搜尋總結' : 'Generate (AI)'}
+            </button>
+          </div>
+          <div style="font-size:0.76rem;color:var(--text-muted);">
+            ${esc(getLang() === 'zh-HK' ? '註：以下內容由 Gemini AI 透過網上搜尋整理而成，屬 AI 總結，僅供參考。' : 'Note: Generated via Gemini AI Search — AI summary for reference only.')}
+          </div>
+          <div id="detail-keypoints-box">
+            ${
+              Array.isArray(book.aiKeyPoints) && book.aiKeyPoints.length > 0
+                ? `<ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:6px;font-size:0.88rem;color:var(--parchment);">
+                    ${book.aiKeyPoints.map((pt) => `<li>${esc(pt)}</li>`).join('')}
+                  </ol>`
+                : `<p style="font-size:0.86rem;color:var(--text-muted);">${esc(getLang() === 'zh-HK' ? '尚未產生 AI 重點總結，點擊上方按鈕即可由 AI 搜尋並歸納 5 個重點。' : 'No AI key points yet. Tap Generate (AI) above to summarize 5 key takeaways.')}</p>`
+            }
+          </div>
+        </div>
       </div>
     `,
     (body) => {
@@ -716,6 +758,65 @@ async function openBookDetailModal(bookId) {
           await deleteNote(btn.dataset.delNote);
           openBookDetailModal(book.id);
         });
+      });
+
+      body.querySelector('#btn-fetch-synopsis')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const lang = getLang();
+        const box = body.querySelector('#detail-synopsis-box');
+        if (navigator.onLine === false) {
+          showToast(lang === 'zh-HK' ? '離線狀態下無法網上搜尋' : 'Offline — cannot search online', 'error');
+          return;
+        }
+        btn.disabled = true;
+        box.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在網上搜尋書籍簡介…' : 'Searching online synopsis…')}</div>`;
+        try {
+          const isbn = book.isbn13 || book.isbn10 || '';
+          const query = [book.title, ...(book.authors || [])].filter(Boolean).join(' ');
+          let matches = isbn ? await lookupPublicBookApis({ isbn }) : [];
+          let desc = matches.find((m) => m.description)?.description || '';
+          if (!desc && query) {
+            matches = await lookupPublicBookApis({ query });
+            desc = matches.find((m) => m.description)?.description || '';
+          }
+          if (desc) {
+            await updateBook(book.id, { onlineSynopsis: desc });
+            box.textContent = desc;
+            showToast(lang === 'zh-HK' ? '已更新網上書籍簡介' : 'Online synopsis saved', 'success');
+          } else {
+            box.innerHTML = `<span style="color:var(--text-muted);">${esc(lang === 'zh-HK' ? '公開資料庫暫無此書詳細簡介。' : 'No online synopsis found in public databases.')}</span>`;
+          }
+        } catch (err) {
+          box.innerHTML = `<div class="notice-box danger">${esc(err.message)}</div>`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      body.querySelector('#btn-ai-keypoints')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const lang = getLang();
+        const box = body.querySelector('#detail-keypoints-box');
+        btn.disabled = true;
+        box.innerHTML = `<div class="notice-box">✨ ${esc(lang === 'zh-HK' ? '正在由 Gemini AI 搜尋並總結五大重點…' : 'Generating 5 key takeaways with Gemini AI Search…')}</div>`;
+        try {
+          const points = await summarizeBookKeyPointsWithAI(book, lang);
+          await updateBook(book.id, { aiKeyPoints: points });
+          box.innerHTML = `<ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:6px;font-size:0.88rem;color:var(--parchment);">
+            ${points.map((pt) => `<li>${esc(pt)}</li>`).join('')}
+          </ol>`;
+          showToast(lang === 'zh-HK' ? '已完成 AI 五大重點總結' : 'AI 5 key takeaways saved', 'success');
+        } catch (err) {
+          let msg = err.message;
+          if (err.code === 'OFFLINE') msg = t('ai.offlineMsg');
+          else if (err.code === 'NO_API_KEY') msg = t('ai.noKeyMsg');
+          else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
+          else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
+          else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
+          box.innerHTML = `<div class="notice-box danger">${esc(msg)}</div>`;
+        } finally {
+          btn.disabled = false;
+        }
       });
     }
   );

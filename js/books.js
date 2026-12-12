@@ -26,6 +26,8 @@ export function normalizeBookInput(data = {}) {
     coverImageId: data.coverImageId || null,
     categoryId: data.categoryId || 'cat-unclassified',
     subcategory: String(data.subcategory || '').trim(),
+    onlineSynopsis: String(data.onlineSynopsis || '').trim(),
+    aiKeyPoints: Array.isArray(data.aiKeyPoints) ? data.aiKeyPoints.map((p) => String(p).trim()).filter(Boolean) : [],
     aiConfidence: typeof data.aiConfidence === 'number' ? data.aiConfidence : null,
     needsReview: Boolean(data.needsReview)
   };

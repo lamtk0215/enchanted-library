@@ -222,3 +222,99 @@ export async function recognizeBookCover(
   };
 }
 
+/**
+ * Generates 5 key takeaways for a book using Gemini with Google Search Grounding.
+ * Explicitly triggered by the user; never logs API keys or request headers.
+ */
+export async function summarizeBookKeyPointsWithAI(book, lang = 'zh-HK', { fetchImpl = fetch } = {}) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new GeminiError('OFFLINE', 'Offline — AI summary unavailable');
+  }
+
+  const apiKey = sanitizeLine(getGeminiApiKey());
+  if (!apiKey) {
+    throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
+  }
+
+  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-flash-latest');
+  const baseUrl = sanitizeLine(
+    (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
+  );
+  const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
+
+  const authorsStr = (book.authors || []).join(', ');
+  const isbnStr = book.isbn13 || book.isbn10 || '';
+  const prompt =
+    lang === 'zh-HK'
+      ? `請使用 Google 搜尋這本書的真實內容，並以繁體中文（香港用語）為讀者總結 5 個核心重點。
+書名：${book.title}
+${authorsStr ? `作者：${authorsStr}` : ''}
+${isbnStr ? `ISBN：${isbnStr}` : ''}
+
+請僅輸出純 JSON 物件（不要加入任何說明文字或 markdown 標記）：
+{"points": ["重點一", "重點二", "重點三", "重點四", "重點五"]}`
+      : `Use Google Search to research this book and summarize 5 concise key takeaways in English.
+Title: ${book.title}
+${authorsStr ? `Author(s): ${authorsStr}` : ''}
+${isbnStr ? `ISBN: ${isbnStr}` : ''}
+
+Return ONLY a valid JSON object (no markdown fences):
+{"points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"]}`;
+
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      keepalive: false,
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-goog-api-key': apiKey
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        tools: [{ googleSearch: {} }],
+        generationConfig: {
+          temperature: 0.2,
+          thinkingConfig: { thinkingBudget: 0 }
+        }
+      })
+    });
+  } catch (err) {
+    throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API', err?.message || String(err));
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    throw new GeminiError('INVALID_KEY', 'Invalid or unauthorized Gemini API key', await extractHttpErrorDetail(response));
+  }
+  if (response.status === 429) {
+    throw new GeminiError('RATE_LIMIT', 'Gemini API rate limit exceeded', await extractHttpErrorDetail(response));
+  }
+  if (response.status === 503) {
+    throw new GeminiError('SERVER_OVERLOADED', 'Gemini API server temporarily overloaded', await extractHttpErrorDetail(response));
+  }
+  if (!response.ok) {
+    throw new GeminiError('API_ERROR', `Gemini API returned HTTP ${response.status}`, await extractHttpErrorDetail(response));
+  }
+
+  const data = await response.json();
+  const rawText = (data?.candidates?.[0]?.content?.parts || [])
+    .map((p) => p.text || '')
+    .join('\n')
+    .trim();
+
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new GeminiError('INVALID_JSON', 'Could not parse AI summary JSON');
+  }
+  const parsed = JSON.parse(jsonMatch[0]);
+  const points = Array.isArray(parsed?.points)
+    ? parsed.points.map((p) => String(p).trim()).filter(Boolean).slice(0, 5)
+    : [];
+  if (!points.length) {
+    throw new GeminiError('INVALID_JSON', 'AI returned empty key points');
+  }
+  return points;
+}
+
+
