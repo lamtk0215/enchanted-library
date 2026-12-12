@@ -886,22 +886,23 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const data = book || prefill;
   let uploadedImageId = data.coverImageId || null;
   const initialCoverUrl = uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null;
-  const speechSupported = typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 
   openModal(
     book ? t('library.editBook') : t('addMenu.manualEntry'),
     `
       <form id="book-form" class="stack-md">
         ${data.needsReview ? `<div class="notice-box">⚠️ ${esc(t('ai.lowConfidence'))}</div>` : ''}
-        ${
-          data.isbnNotFoundNotice
-            ? `<div class="notice-box">💡 ${esc(
-                lang === 'zh-HK'
-                  ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
-                  : 'This book was not found in public databases. Tap "Replace / Upload Cover Image" to scan the cover with AI, or use voice/manual input.'
-              )}</div>`
-            : ''
-        }
+        <div id="book-form-notice-slot">
+          ${
+            data.isbnNotFoundNotice
+              ? `<div class="notice-box">💡 ${esc(
+                  lang === 'zh-HK'
+                    ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
+                    : 'This book was not found in public databases. Tap "Replace / Upload Cover Image" to scan the cover with AI, or use voice/manual input.'
+                )}</div>`
+              : ''
+          }
+        </div>
         <div class="field">
           <label>${esc(t('book.cover'))}</label>
           <div style="display:flex;align-items:center;gap:12px;">
@@ -923,14 +924,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         </div>
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" required style="flex:1;" />
-            ${
-              speechSupported
-                ? `<button type="button" class="btn-icon" id="btn-voice-title" title="${lang === 'zh-HK' ? '語音輸入書名' : 'Voice Input'}" aria-label="Voice Input">🎙️</button>`
-                : ''
-            }
-          </div>
+          <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '輸入書名（可直接點選輸入框並按 iPhone 鍵盤右下角 🎙️ 語音輸入）' : 'Enter title (tap input and use iPhone keyboard 🎙️ dictation)')}" required />
           <div class="row-wrap" style="margin-top:4px;">
             <button type="button" class="btn btn-brass btn-sm" id="btn-online-autofill">
               🔍 ${lang === 'zh-HK' ? '網上搜尋資料（Auto-Fill）' : 'Search Online (Auto-Fill)'}
@@ -1050,30 +1044,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
       formatSelect?.addEventListener('change', syncFormatFields);
       syncFormatFields();
 
-      // Voice input via Web Speech API
-      body.querySelector('#btn-voice-title')?.addEventListener('click', () => {
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!SpeechRec) return;
-        const rec = new SpeechRec();
-        rec.lang = getLang() === 'zh-HK' ? 'zh-HK' : 'en-US';
-        rec.interimResults = false;
-        rec.maxAlternatives = 1;
-        const voiceBtn = body.querySelector('#btn-voice-title');
-        voiceBtn.textContent = '🔴';
-        rec.onresult = (ev) => {
-          const transcript = ev.results?.[0]?.[0]?.transcript || '';
-          if (transcript) {
-            body.querySelector('#bf-title').value = transcript.trim();
-          }
-        };
-        rec.onerror = () => showToast(lang === 'zh-HK' ? '語音辨識失敗或未授權麥克風' : 'Voice recognition failed', 'error');
-        rec.onend = () => {
-          voiceBtn.textContent = '🎙️';
-        };
-        rec.start();
-      });
-
-      // Online Book Auto-Fill (2-Tier: Google Books -> Grounded Gemini Search)
+      // Online Book Auto-Fill (Parallel Public APIs: Google Books + Open Library)
       body.querySelector('#btn-online-autofill')?.addEventListener('click', async () => {
         const titleVal = body.querySelector('#bf-title').value.trim();
         const authorVal = body.querySelector('#bf-authors').value.trim();
@@ -1087,17 +1058,22 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           showToast(lang === 'zh-HK' ? '離線狀態下無法進行網上搜尋' : 'Offline — online search unavailable', 'error');
           return;
         }
+        const noticeSlot = body.querySelector('#book-form-notice-slot');
         const resultsBox = body.querySelector('#online-search-results');
         resultsBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在並行搜尋公開書庫（Google Books / Open Library）...' : 'Searching public book databases...')}</div>`;
         const matches = await lookupPublicBookApis({ isbn: isbnVal, query: q });
         if (!matches.length) {
-          resultsBox.innerHTML = `<div class="notice-box">${esc(
-            lang === 'zh-HK'
-              ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
-              : 'Not found in public databases. Try scanning the cover with AI or entering manually.'
-          )}</div>`;
+          resultsBox.innerHTML = '';
+          if (noticeSlot) {
+            noticeSlot.innerHTML = `<div class="notice-box">💡 ${esc(
+              lang === 'zh-HK'
+                ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
+                : 'This book was not found in public databases. Tap "Replace / Upload Cover Image" to scan the cover with AI, or use voice/manual input.'
+            )}</div>`;
+          }
           return;
         }
+        if (noticeSlot) noticeSlot.innerHTML = '';
         resultsBox.innerHTML = matches
           .map(
             (m, idx) => `
