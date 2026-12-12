@@ -58,15 +58,19 @@ export async function getSetting(key) {
   return DEFAULT_SETTINGS[key];
 }
 
+function sanitizeSingleLine(val) {
+  return String(val || '').replace(/[\r\n]+/g, '').trim();
+}
+
 export async function setSetting(key, value) {
   if (key === 'geminiModel' && typeof localStorage !== 'undefined') {
-    const clean = String(value || '').trim() || DEFAULT_GEMINI_MODEL;
+    const clean = sanitizeSingleLine(value) || DEFAULT_GEMINI_MODEL;
     localStorage.setItem(GEMINI_MODEL_STORAGE, clean);
     await db.settings.put({ key, value: clean });
     return clean;
   }
   if (key === 'geminiEndpoint' && typeof localStorage !== 'undefined') {
-    const clean = String(value || '').trim() || DEFAULT_GEMINI_ENDPOINT;
+    const clean = sanitizeSingleLine(value) || DEFAULT_GEMINI_ENDPOINT;
     localStorage.setItem(GEMINI_ENDPOINT_STORAGE, clean);
     await db.settings.put({ key, value: clean });
     return clean;
@@ -84,10 +88,10 @@ export async function getAllSettings() {
     out[r.key] = r.value;
   }
   if (typeof localStorage !== 'undefined') {
-    const localModel = localStorage.getItem(GEMINI_MODEL_STORAGE);
-    const localEndpoint = localStorage.getItem(GEMINI_ENDPOINT_STORAGE);
-    if (localModel && localModel.trim()) out.geminiModel = localModel.trim();
-    if (localEndpoint && localEndpoint.trim()) out.geminiEndpoint = localEndpoint.trim();
+    const localModel = sanitizeSingleLine(localStorage.getItem(GEMINI_MODEL_STORAGE));
+    const localEndpoint = sanitizeSingleLine(localStorage.getItem(GEMINI_ENDPOINT_STORAGE));
+    if (localModel) out.geminiModel = localModel;
+    if (localEndpoint) out.geminiEndpoint = localEndpoint;
   }
   // Auto-migrate legacy model values
   const migratedModel = migrateLegacyModel(out.geminiModel);
@@ -101,14 +105,14 @@ export async function getAllSettings() {
 
 export function getGeminiApiKey() {
   try {
-    return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
+    return sanitizeSingleLine(localStorage.getItem(GEMINI_KEY_STORAGE));
   } catch {
     return '';
   }
 }
 
 export function setGeminiApiKey(key) {
-  const clean = String(key || '').trim();
+  const clean = sanitizeSingleLine(key);
   if (!clean) {
     localStorage.removeItem(GEMINI_KEY_STORAGE);
   } else {

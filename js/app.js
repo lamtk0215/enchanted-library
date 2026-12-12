@@ -1649,7 +1649,11 @@ function openAiCaptureModal(useCamera = false) {
           else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
           else if (err.code === 'NETWORK_ERROR') msg = t('ai.errNetwork');
           else if (err.code === 'INVALID_JSON') msg = t('ai.errJson');
-          statusBox.innerHTML = `<div class="notice-box danger">${esc(msg)}</div>`;
+          const detail = err.detail || (err.message && err.message !== msg ? err.message : '');
+          statusBox.innerHTML = `<div class="notice-box danger">
+            <div>${esc(msg)}</div>
+            ${detail ? `<div style="margin-top:6px;font-size:0.76rem;opacity:0.85;font-family:var(--font-mono);word-break:break-word;">${esc(detail)}</div>` : ''}
+          </div>`;
           runBtn.disabled = false;
         }
       });
@@ -1730,7 +1734,16 @@ async function renderCurrentRoute() {
 async function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
     try {
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
+
       const reg = await navigator.serviceWorker.register('./sw.js');
+      reg.update().catch(() => {});
+
       reg.addEventListener('updatefound', () => {
         const worker = reg.installing;
         worker?.addEventListener('statechange', () => {

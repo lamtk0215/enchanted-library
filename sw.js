@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'pocket-library-v1.0.5';
+const CACHE_VERSION = 'pocket-library-v1.0.6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -35,7 +35,10 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL))
+    caches
+      .open(CACHE_VERSION)
+      .then((cache) => cache.addAll(APP_SHELL))
+      .then(() => self.skipWaiting())
   );
 });
 
