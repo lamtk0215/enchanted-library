@@ -222,31 +222,41 @@ export async function recognizeBookCover(
   };
 }
 
-const ISBN_LOOKUP_PROMPT = (isbn) => `You are a meticulous library cataloger specializing in Traditional Chinese (Hong Kong/Taiwan) and English books.
-Look up the book with ISBN ${isbn}.
-If you are NOT confident you know this exact ISBN, return {"found": false}.
-If you know this book, return ONLY valid JSON (no markdown fences):
+const GROUNDED_BOOK_SEARCH_PROMPT = ({ isbn, query }) => `你是一位嚴謹的圖書館編目員。請務必使用 Google 搜尋工具查詢以下書籍的真實資料（優先查詢博客來、誠品、國家圖書館、香港公共圖書館或出版社官網）：
+${isbn ? `目標 ISBN（必須完全一致）："${isbn}"` : `搜尋關鍵字："${query}"`}
+
+嚴格防幻覺規則：
+1. 只能依據 Google 搜尋到的真實網頁結果作答，嚴禁憑記憶猜測或編造。
+2. ${isbn ? `必須確認搜尋結果中的 ISBN 與 "${isbn}" 完全一致才可回傳；若網路搜尋找不到完全匹配的書籍，必須回傳 {"found": false}，絕不可張冠李戴或改填同出版社的其他書籍。` : '若網路搜尋找不到明確匹配的真實書籍，必須回傳 {"found": false}。'}
+3. 請僅輸出純 JSON 物件（不要加入任何說明文字或 markdown 標記），繁體中文優先，格式如下：
 {
   "found": true,
-  "title": string | null,
-  "subtitle": string | null,
-  "authors": string[] | null,
-  "publisher": string | null,
-  "publicationYear": number | null,
-  "totalPages": number | null,
-  "description": string | null,
-  "categoryCode": "000"|"100"|"200"|"300"|"400"|"500"|"600"|"700"|"800"|"900"|"UNCLASSIFIED",
-  "subcategory": string | null
+  "title": "",
+  "subtitle": "",
+  "authors": [],
+  "publisher": "",
+  "publishedYear": "",
+  "pageCount": 0,
+  "description": "",
+  "category": "",
+  "isbn13": "",
+  "isbn10": "",
+  "coverUrl": ""
 }`;
 
 /**
- * Tier-3 AI fallback: queries Gemini by ISBN when Google Books and Open Library have no record.
+ * Tier-2 Grounded Search: calls Gemini API with Google Search Grounding (tools: [{ googleSearch: {} }])
+ * to retrieve verified real-world book metadata without hallucination.
  * Never logs API keys or request headers.
  */
-export async function lookupBookByIsbnWithGemini(isbn, { fetchImpl = fetch } = {}) {
+export async function lookupBookWithGeminiSearch({ isbn = '', query = '' } = {}, { fetchImpl = fetch } = {}) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
   const apiKey = sanitizeLine(getGeminiApiKey());
   if (!apiKey) return null;
+
+  const cleanIsbn = String(isbn || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+  const cleanQuery = String(query || '').trim();
+  if (!cleanIsbn && !cleanQuery) return null;
 
   const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-flash-latest');
   const baseUrl = sanitizeLine(
@@ -264,32 +274,58 @@ export async function lookupBookByIsbnWithGemini(isbn, { fetchImpl = fetch } = {
         'X-goog-api-key': apiKey
       },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: ISBN_LOOKUP_PROMPT(isbn) }] }],
+        contents: [{ parts: [{ text: GROUNDED_BOOK_SEARCH_PROMPT({ isbn: cleanIsbn, query: cleanQuery }) }] }],
+        tools: [{ googleSearch: {} }],
         generationConfig: {
           temperature: 0.1,
-          responseMimeType: 'application/json',
           thinkingConfig: { thinkingBudget: 0 }
         }
       })
     });
     if (!response.ok) return null;
     const data = await response.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    if (!parsed || parsed.found === false || !parsed.title) return null;
+    const rawText = (data?.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || '')
+      .join('\n')
+      .trim();
+
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (!parsed || parsed.found !== true || !parsed.title) return null;
+
+    const returnedIsbn13 = String(parsed.isbn13 || '').replace(/[^0-9]/g, '');
+    const returnedIsbn10 = String(parsed.isbn10 || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+
+    // Strict ISBN verification when searching by ISBN
+    if (cleanIsbn) {
+      const hasAnyReturned = Boolean(returnedIsbn13 || returnedIsbn10);
+      if (hasAnyReturned && returnedIsbn13 !== cleanIsbn && returnedIsbn10 !== cleanIsbn) {
+        return null;
+      }
+    }
+
+    const yearMatch = String(parsed.publishedYear || '').match(/\d{4}/);
+    const rawCover = String(parsed.coverUrl || '').trim();
+    const coverUrl = rawCover.startsWith('http') ? rawCover.replace(/^http:\/\//i, 'https://') : '';
 
     return {
       title: String(parsed.title || '').trim(),
       subtitle: String(parsed.subtitle || '').trim(),
-      authors: Array.isArray(parsed.authors) ? parsed.authors.map((a) => String(a).trim()).filter(Boolean) : [],
+      authors: Array.isArray(parsed.authors)
+        ? parsed.authors.map((a) => String(a).trim()).filter(Boolean)
+        : typeof parsed.authors === 'string' && parsed.authors.trim()
+        ? parsed.authors.split(/[,，、]/).map((a) => a.trim()).filter(Boolean)
+        : [],
+      isbn13: returnedIsbn13 || (cleanIsbn.length === 13 ? cleanIsbn : ''),
+      isbn10: returnedIsbn10 || (cleanIsbn.length === 10 ? cleanIsbn : ''),
       publisher: String(parsed.publisher || '').trim(),
-      publicationYear: typeof parsed.publicationYear === 'number' ? parsed.publicationYear : null,
-      totalPages: typeof parsed.totalPages === 'number' ? parsed.totalPages : 0,
+      publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+      totalPages: Number(parsed.pageCount) || 0,
       description: String(parsed.description || '').trim(),
-      categoryHint: parsed.categoryCode || 'UNCLASSIFIED',
-      subcategory: String(parsed.subcategory || '').trim(),
-      coverUrl: ''
+      categoryHint: String(parsed.category || '').trim(),
+      subcategory: String(parsed.category || '').trim(),
+      coverUrl
     };
   } catch {
     return null;
