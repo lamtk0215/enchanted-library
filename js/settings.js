@@ -21,7 +21,6 @@ export const DEFAULT_SETTINGS = {
   geminiEndpoint: DEFAULT_GEMINI_ENDPOINT,
   animationsEnabled: true,
   reducedMotion: false,
-  soundEnabled: false,
   customLocations: [],
   customPlatforms: [],
   lastBackupMeta: null

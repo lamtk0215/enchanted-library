@@ -1,7 +1,7 @@
 import { initDatabase, db, todayDateStr } from './database.js';
 import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
 import { t, getLang, setLang, toggleLang } from './i18n.js';
-import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel } from './categories.js';
+import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel, findCategoryByCodeOrName } from './categories.js';
 import { createBookWithCopy, updateBook, softDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
 import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress } from './copies.js';
 import { addNote, deleteNote, getNotesForBook } from './notes.js';
@@ -10,7 +10,7 @@ import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWish
 import { searchLibrary } from './search.js';
 import { saveBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl } from './images.js';
 import { recognizeBookCover } from './gemini.js';
-import { isBarcodeDetectorSupported, isValidIsbn, startIsbnScanner } from './barcode.js';
+import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
 import { evaluateAchievements } from './achievements.js';
 import {
@@ -735,6 +735,68 @@ async function openBookDetailModal(bookId) {
 /* =========================================================
    BOOK / COPY / READING LOG FORMS
    ========================================================= */
+async function searchOnlineBooks(query) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  // 1. Google Books API
+  try {
+    const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=6`);
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        return data.items.map((item) => {
+          const info = item.volumeInfo || {};
+          const ids = info.industryIdentifiers || [];
+          const isbn13 = ids.find((x) => x.type === 'ISBN_13')?.identifier || '';
+          const isbn10 = ids.find((x) => x.type === 'ISBN_10')?.identifier || '';
+          const thumb = info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail || '';
+          const coverUrl = thumb ? thumb.replace(/^http:\/\//i, 'https://') : '';
+          const yearMatch = String(info.publishedDate || '').match(/\d{4}/);
+          return {
+            title: info.title || '',
+            subtitle: info.subtitle || '',
+            authors: info.authors || [],
+            isbn13,
+            isbn10,
+            publisher: info.publisher || '',
+            publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+            description: info.description || '',
+            totalPages: Number(info.pageCount) || 0,
+            categoryHint: (info.categories || [])[0] || '',
+            coverUrl
+          };
+        });
+      }
+    }
+  } catch {
+    // Fallback to Open Library
+  }
+
+  // 2. Open Library fallback
+  try {
+    const res = await fetch(`https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=6`);
+    if (res.ok) {
+      const data = await res.json();
+      return (data.docs || []).map((doc) => ({
+        title: doc.title || '',
+        subtitle: doc.subtitle || '',
+        authors: doc.author_name || [],
+        isbn13: (doc.isbn || []).find((x) => x.length === 13) || '',
+        isbn10: (doc.isbn || []).find((x) => x.length === 10) || '',
+        publisher: (doc.publisher || [])[0] || '',
+        publicationYear: doc.first_publish_year || null,
+        description: '',
+        totalPages: Number(doc.number_of_pages_median) || 0,
+        categoryHint: (doc.subject || [])[0] || '',
+        coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : ''
+      }));
+    }
+  } catch {
+    // Ignore
+  }
+  return [];
+}
+
 async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const [categories, locations, platforms] = await Promise.all([
     getMainCategories(),
@@ -745,6 +807,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const data = book || prefill;
   let uploadedImageId = data.coverImageId || null;
   const initialCoverUrl = uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null;
+  const speechSupported = typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 
   openModal(
     book ? t('library.editBook') : t('addMenu.manualEntry'),
@@ -766,46 +829,59 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
                 📷 ${lang === 'zh-HK' ? '更換／上傳封面圖片' : 'Replace / Upload Cover Image'}
               </label>
               <input class="sr-only" type="file" id="book-cover-input" accept="image/*" />
-              <span style="font-size:0.75rem;color:var(--text-muted);">${lang === 'zh-HK' ? '自動壓縮至約 400px 並永久儲存於本機資料庫' : 'Auto-compressed to ~400px and saved locally'}</span>
+              <span style="font-size:0.75rem;color:var(--text-muted);">${lang === 'zh-HK' ? '自動壓縮至長邊 800px（JPEG 0.7）並存入本機' : 'Auto-compressed (max 800px, JPEG 0.7) & saved locally'}</span>
             </div>
           </div>
         </div>
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
-          <input class="input" name="title" value="${esc(data.title || '')}" required />
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" required style="flex:1;" />
+            ${
+              speechSupported
+                ? `<button type="button" class="btn-icon" id="btn-voice-title" title="${lang === 'zh-HK' ? '語音輸入書名' : 'Voice Input'}" aria-label="Voice Input">🎙️</button>`
+                : ''
+            }
+          </div>
+          <div class="row-wrap" style="margin-top:4px;">
+            <button type="button" class="btn btn-brass btn-sm" id="btn-online-autofill">
+              🔍 ${lang === 'zh-HK' ? '網上搜尋資料（Auto-Fill）' : 'Search Online (Auto-Fill)'}
+            </button>
+          </div>
+          <div id="online-search-results" class="stack-sm" style="margin-top:6px;"></div>
         </div>
         <div class="field">
           <label>${esc(t('book.subtitle'))}</label>
-          <input class="input" name="subtitle" value="${esc(data.subtitle || '')}" />
+          <input class="input" id="bf-subtitle" name="subtitle" value="${esc(data.subtitle || '')}" />
         </div>
         <div class="field">
           <label>${esc(t('book.authors'))}</label>
-          <input class="input" name="authors" value="${esc(Array.isArray(data.authors) ? data.authors.join(', ') : (data.authors || ''))}" />
+          <input class="input" id="bf-authors" name="authors" value="${esc(Array.isArray(data.authors) ? data.authors.join(', ') : (data.authors || ''))}" />
         </div>
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.isbn13'))}</label>
-            <input class="input" name="isbn13" value="${esc(data.isbn13 || '')}" />
+            <input class="input" id="bf-isbn13" name="isbn13" value="${esc(data.isbn13 || '')}" />
           </div>
           <div class="field">
             <label>${esc(t('book.isbn10'))}</label>
-            <input class="input" name="isbn10" value="${esc(data.isbn10 || '')}" />
+            <input class="input" id="bf-isbn10" name="isbn10" value="${esc(data.isbn10 || '')}" />
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.publisher'))}</label>
-            <input class="input" name="publisher" value="${esc(data.publisher || '')}" />
+            <input class="input" id="bf-publisher" name="publisher" value="${esc(data.publisher || '')}" />
           </div>
           <div class="field">
             <label>${esc(t('book.pubYear'))}</label>
-            <input class="input" type="number" name="publicationYear" value="${esc(data.publicationYear || '')}" />
+            <input class="input" id="bf-pubYear" type="number" name="publicationYear" value="${esc(data.publicationYear || '')}" />
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.category'))}</label>
-            <select class="select" name="categoryId">
+            <select class="select" id="bf-categoryId" name="categoryId">
               ${categories
                 .map(
                   (c) => `<option value="${esc(c.id)}" ${(data.categoryId || 'cat-unclassified') === c.id ? 'selected' : ''}>${esc(getCategoryLabel(c, lang))}</option>`
@@ -815,12 +891,12 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           </div>
           <div class="field">
             <label>${esc(t('book.subcategory'))}</label>
-            <input class="input" name="subcategory" value="${esc(data.subcategory || '')}" />
+            <input class="input" id="bf-subcategory" name="subcategory" value="${esc(data.subcategory || '')}" />
           </div>
         </div>
         <div class="field">
           <label>${esc(t('book.description'))}</label>
-          <textarea class="textarea" name="description">${esc(data.description || '')}</textarea>
+          <textarea class="textarea" id="bf-description" name="description">${esc(data.description || '')}</textarea>
         </div>
 
         ${
@@ -844,23 +920,21 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
               </select>
             </div>
           </div>
-          <div class="grid-2">
-            <div class="field">
-              <label>${esc(t('book.location'))}</label>
-              <select class="select" name="copyLocation">
-                ${locations.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label>${esc(t('book.platform'))}</label>
-              <select class="select" name="copyPlatform">
-                ${platforms.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
-              </select>
-            </div>
+          <div class="field" id="bf-location-wrap">
+            <label>${esc(t('book.location'))}</label>
+            <select class="select" name="copyLocation">
+              ${locations.map((l) => `<option value="${esc(l)}">${esc(l)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field" id="bf-platform-wrap" hidden>
+            <label>${esc(t('book.platform'))}</label>
+            <select class="select" name="copyPlatform">
+              ${platforms.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+            </select>
           </div>
           <div class="field">
             <label>${esc(t('book.totalPages'))}</label>
-            <input class="input" type="number" min="0" name="copyTotalPages" value="0" />
+            <input class="input" id="bf-totalPages" type="number" min="0" name="copyTotalPages" value="0" />
           </div>
         `
             : ''
@@ -874,6 +948,117 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
     `,
     (body) => {
       body.querySelector('#btn-cancel-book')?.addEventListener('click', closeModal);
+
+      // Toggle physical location vs digital platform
+      const formatSelect = body.querySelector('#book-copy-format');
+      const locWrap = body.querySelector('#bf-location-wrap');
+      const platWrap = body.querySelector('#bf-platform-wrap');
+      const syncFormatFields = () => {
+        if (!formatSelect) return;
+        const isDigital = formatSelect.value === 'digital';
+        if (locWrap) locWrap.hidden = isDigital;
+        if (platWrap) platWrap.hidden = !isDigital;
+      };
+      formatSelect?.addEventListener('change', syncFormatFields);
+      syncFormatFields();
+
+      // Voice input via Web Speech API
+      body.querySelector('#btn-voice-title')?.addEventListener('click', () => {
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) return;
+        const rec = new SpeechRec();
+        rec.lang = getLang() === 'zh-HK' ? 'zh-HK' : 'en-US';
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        const voiceBtn = body.querySelector('#btn-voice-title');
+        voiceBtn.textContent = '🔴';
+        rec.onresult = (ev) => {
+          const transcript = ev.results?.[0]?.[0]?.transcript || '';
+          if (transcript) {
+            body.querySelector('#bf-title').value = transcript.trim();
+          }
+        };
+        rec.onerror = () => showToast(lang === 'zh-HK' ? '語音辨識失敗或未授權麥克風' : 'Voice recognition failed', 'error');
+        rec.onend = () => {
+          voiceBtn.textContent = '🎙️';
+        };
+        rec.start();
+      });
+
+      // Online Book Auto-Fill (Google Books / Open Library)
+      body.querySelector('#btn-online-autofill')?.addEventListener('click', async () => {
+        const titleVal = body.querySelector('#bf-title').value.trim();
+        const authorVal = body.querySelector('#bf-authors').value.trim();
+        const q = [titleVal, authorVal].filter(Boolean).join(' ');
+        if (!q) {
+          showToast(lang === 'zh-HK' ? '請先輸入書名或作者' : 'Enter a title or author first', 'info');
+          return;
+        }
+        if (navigator.onLine === false) {
+          showToast(lang === 'zh-HK' ? '離線狀態下無法進行網上搜尋' : 'Offline — online search unavailable', 'error');
+          return;
+        }
+        const resultsBox = body.querySelector('#online-search-results');
+        resultsBox.innerHTML = `<div class="notice-box">🔍 ${lang === 'zh-HK' ? '正在搜尋書籍資料…' : 'Searching online…'}</div>`;
+        const matches = await searchOnlineBooks(q);
+        if (!matches.length) {
+          resultsBox.innerHTML = `<div class="notice-box">${lang === 'zh-HK' ? '找不到相符的書籍，請嘗試調整關鍵字。' : 'No matching books found.'}</div>`;
+          return;
+        }
+        resultsBox.innerHTML = matches
+          .map(
+            (m, idx) => `
+          <button type="button" class="parchment-card" data-autofill-idx="${idx}" style="padding:10px;text-align:left;cursor:pointer;display:flex;gap:10px;align-items:center;">
+            ${m.coverUrl ? `<img src="${esc(m.coverUrl)}" alt="" style="width:40px;height:60px;object-fit:cover;border-radius:4px;flex-shrink:0;" />` : ''}
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;font-size:0.9rem;">${esc(m.title)}</div>
+              <div class="muted" style="font-size:0.78rem;">${esc(m.authors.join(', ') || '—')} ${m.publisher ? `· ${esc(m.publisher)}` : ''} ${m.publicationYear ? `(${m.publicationYear})` : ''}</div>
+            </div>
+          </button>`
+          )
+          .join('');
+
+        resultsBox.querySelectorAll('[data-autofill-idx]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const m = matches[Number(btn.dataset.autofillIdx)];
+            if (!m) return;
+            if (m.title) body.querySelector('#bf-title').value = m.title;
+            if (m.subtitle) body.querySelector('#bf-subtitle').value = m.subtitle;
+            if (m.authors.length) body.querySelector('#bf-authors').value = m.authors.join(', ');
+            if (m.isbn13) body.querySelector('#bf-isbn13').value = m.isbn13;
+            if (m.isbn10) body.querySelector('#bf-isbn10').value = m.isbn10;
+            if (m.publisher) body.querySelector('#bf-publisher').value = m.publisher;
+            if (m.publicationYear) body.querySelector('#bf-pubYear').value = m.publicationYear;
+            if (m.description) body.querySelector('#bf-description').value = m.description;
+            if (m.totalPages && body.querySelector('#bf-totalPages')) {
+              body.querySelector('#bf-totalPages').value = m.totalPages;
+            }
+            if (m.categoryHint) {
+              const catId = await findCategoryByCodeOrName(m.categoryHint);
+              if (catId) body.querySelector('#bf-categoryId').value = catId;
+            }
+            if (m.coverUrl) {
+              try {
+                const imgRes = await fetch(m.coverUrl);
+                if (imgRes.ok) {
+                  const blob = await imgRes.blob();
+                  const saved = await saveBookImage(blob, book?.id || null);
+                  uploadedImageId = saved.id;
+                  const previewBox = body.querySelector('#book-form-cover-preview');
+                  if (previewBox && saved.dataUrl) {
+                    previewBox.innerHTML = `<img src="${saved.dataUrl}" alt="Cover preview" />`;
+                  }
+                }
+              } catch {
+                // Non-fatal if remote cover blocks CORS
+              }
+            }
+            resultsBox.innerHTML = '';
+            showToast(lang === 'zh-HK' ? '已自動填入書籍資料！' : 'Book details auto-filled!', 'success');
+          });
+        });
+      });
+
       body.querySelector('#book-cover-input')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -944,7 +1129,7 @@ async function openCopyFormModal(bookId, copy = null) {
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.format'))}</label>
-            <select class="select" name="format">
+            <select class="select" name="format" id="copy-format-select">
               <option value="physical" ${copy?.format !== 'digital' ? 'selected' : ''}>${esc(t('book.physical'))}</option>
               <option value="digital" ${copy?.format === 'digital' ? 'selected' : ''}>${esc(t('book.digital'))}</option>
             </select>
@@ -972,7 +1157,7 @@ async function openCopyFormModal(bookId, copy = null) {
             <input class="input" type="number" min="1" max="5" name="rating" value="${copy?.rating ?? ''}" />
           </div>
         </div>
-        <div class="grid-2">
+        <div id="copy-physical-fields" class="stack-md" ${copy?.format === 'digital' ? 'hidden' : ''}>
           <div class="field">
             <label>${esc(t('book.location'))}</label>
             <select class="select" name="location">
@@ -980,28 +1165,30 @@ async function openCopyFormModal(bookId, copy = null) {
             </select>
           </div>
           <div class="field">
+            <label><input type="checkbox" name="isBorrowed" ${copy?.isBorrowed ? 'checked' : ''} /> ${esc(t('book.borrowed'))}</label>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>${esc(t('book.borrower'))}</label>
+              <input class="input" name="borrower" value="${esc(copy?.borrower || '')}" />
+            </div>
+            <div class="field">
+              <label>${esc(t('book.expectedReturn'))}</label>
+              <input class="input" type="date" name="expectedReturnDate" value="${esc(copy?.expectedReturnDate || '')}" />
+            </div>
+          </div>
+        </div>
+        <div id="copy-digital-fields" class="stack-md" ${copy?.format !== 'digital' ? 'hidden' : ''}>
+          <div class="field">
             <label>${esc(t('book.platform'))}</label>
             <select class="select" name="platform">
               ${platforms.map((p) => `<option value="${esc(p)}" ${copy?.platform === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
             </select>
           </div>
-        </div>
-        <div class="field">
-          <label><input type="checkbox" name="isBorrowed" ${copy?.isBorrowed ? 'checked' : ''} /> ${esc(t('book.borrowed'))}</label>
-        </div>
-        <div class="grid-2">
           <div class="field">
-            <label>${esc(t('book.borrower'))}</label>
-            <input class="input" name="borrower" value="${esc(copy?.borrower || '')}" />
+            <label>${esc(t('book.digitalUrl'))}</label>
+            <input class="input" name="digitalUrl" value="${esc(copy?.digitalUrl || '')}" />
           </div>
-          <div class="field">
-            <label>${esc(t('book.expectedReturn'))}</label>
-            <input class="input" type="date" name="expectedReturnDate" value="${esc(copy?.expectedReturnDate || '')}" />
-          </div>
-        </div>
-        <div class="field">
-          <label>${esc(t('book.digitalUrl'))}</label>
-          <input class="input" name="digitalUrl" value="${esc(copy?.digitalUrl || '')}" />
         </div>
         <div class="row-between">
           <button type="button" class="btn btn-secondary" id="btn-cancel-copy">${esc(t('app.cancel'))}</button>
@@ -1010,6 +1197,14 @@ async function openCopyFormModal(bookId, copy = null) {
       </form>
     `,
     (body) => {
+      const fmtSel = body.querySelector('#copy-format-select');
+      const physFields = body.querySelector('#copy-physical-fields');
+      const digFields = body.querySelector('#copy-digital-fields');
+      fmtSel?.addEventListener('change', () => {
+        const isDig = fmtSel.value === 'digital';
+        if (physFields) physFields.hidden = isDig;
+        if (digFields) digFields.hidden = !isDig;
+      });
       body.querySelector('#btn-cancel-copy')?.addEventListener('click', () => openBookDetailModal(bookId));
       body.querySelector('#copy-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1369,10 +1564,6 @@ async function renderWorkshop(main) {
           <span>${esc(t('workshop.reducedMotion'))}</span>
           <input type="checkbox" id="pref-reduced" ${settings.reducedMotion ? 'checked' : ''} />
         </label>
-        <label class="row-between" style="min-height:44px;">
-          <span>${esc(t('workshop.enableSound'))}</span>
-          <input type="checkbox" id="pref-sound" ${settings.soundEnabled ? 'checked' : ''} />
-        </label>
       </div>
 
       <!-- Privacy & Version -->
@@ -1511,16 +1702,13 @@ async function renderWorkshop(main) {
   const savePrefs = async () => {
     const animationsEnabled = main.querySelector('#pref-anim').checked;
     const reducedMotion = main.querySelector('#pref-reduced').checked;
-    const soundEnabled = main.querySelector('#pref-sound').checked;
     await setSetting('animationsEnabled', animationsEnabled);
     await setSetting('reducedMotion', reducedMotion);
-    await setSetting('soundEnabled', soundEnabled);
     applyMotionPreferences({ animationsEnabled, reducedMotion });
   };
 
   main.querySelector('#pref-anim')?.addEventListener('change', savePrefs);
   main.querySelector('#pref-reduced')?.addEventListener('change', savePrefs);
-  main.querySelector('#pref-sound')?.addEventListener('change', savePrefs);
 }
 
 function openRestorePreviewModal(payload) {
@@ -1566,14 +1754,12 @@ function openWaxSealMenu() {
     `
       <div class="stack-md">
         <button type="button" class="btn btn-wax" id="add-take-photo">${esc(t('addMenu.takePhoto'))}</button>
-        <button type="button" class="btn btn-brass" id="add-upload-img">${esc(t('addMenu.uploadImage'))}</button>
         <button type="button" class="btn btn-secondary" id="add-scan-isbn">${esc(t('addMenu.scanIsbn'))}</button>
         <button type="button" class="btn btn-secondary" id="add-manual">${esc(t('addMenu.manualEntry'))}</button>
       </div>
     `,
     (body) => {
-      body.querySelector('#add-take-photo')?.addEventListener('click', () => openAiCaptureModal(true));
-      body.querySelector('#add-upload-img')?.addEventListener('click', () => openAiCaptureModal(false));
+      body.querySelector('#add-take-photo')?.addEventListener('click', () => openAiCaptureModal(false));
       body.querySelector('#add-scan-isbn')?.addEventListener('click', () => openBarcodeModal());
       body.querySelector('#add-manual')?.addEventListener('click', () => openBookFormModal());
     }
@@ -1662,14 +1848,20 @@ function openAiCaptureModal(useCamera = false) {
 }
 
 function openBarcodeModal() {
-  const supported = isBarcodeDetectorSupported();
+  const lang = getLang();
   openModal(
     t('barcode.title'),
     `
       <div class="stack-md">
-        ${!supported ? `<div class="notice-box">${esc(t('barcode.unsupported'))}</div>` : ''}
-        ${supported ? `<video id="isbn-video" playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#000;"></video>
-          <button type="button" class="btn btn-brass" id="btn-start-scan">${esc(t('barcode.startCamera'))}</button>` : ''}
+        <video id="isbn-video" playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#000;" hidden></video>
+        <div id="isbn-status-box"></div>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-brass" id="btn-start-scan" style="flex:1;">📷 ${esc(t('barcode.startCamera'))}</button>
+          <label class="btn btn-secondary" for="isbn-photo-input" style="flex:1;cursor:pointer;">
+            🖼️ ${lang === 'zh-HK' ? '從相片辨識 / 影相掃描條碼' : 'Scan Barcode from Photo'}
+          </label>
+          <input class="sr-only" type="file" id="isbn-photo-input" accept="image/*" />
+        </div>
         <form id="manual-isbn-form" class="stack-sm">
           <input class="input" name="isbn" placeholder="${esc(t('barcode.manualPlaceholder'))}" />
           <button type="submit" class="btn btn-secondary">${esc(t('barcode.useIsbn'))}</button>
@@ -1677,10 +1869,13 @@ function openBarcodeModal() {
       </div>
     `,
     (body) => {
+      const statusBox = body.querySelector('#isbn-status-box');
+      const video = body.querySelector('#isbn-video');
+
       const proceedWithIsbn = async (isbn) => {
         const clean = String(isbn || '').replace(/[^0-9Xx]/g, '');
         if (!isValidIsbn(clean)) {
-          showToast('Invalid ISBN (must be 10 or 13 digits)', 'error');
+          showToast(lang === 'zh-HK' ? 'ISBN 格式不正確（需為 10 或 13 位數字）' : 'Invalid ISBN (must be 10 or 13 digits)', 'error');
           return;
         }
         const existing = await findBooksByIsbn(clean);
@@ -1700,15 +1895,33 @@ function openBarcodeModal() {
       });
 
       body.querySelector('#btn-start-scan')?.addEventListener('click', async () => {
-        const video = body.querySelector('#isbn-video');
+        video.hidden = false;
+        statusBox.innerHTML = `<div class="notice-box">📷 ${esc(t('barcode.scanning'))}</div>`;
         activeBarcodeStop = await startIsbnScanner(
           video,
           (isbn) => {
             showToast(t('barcode.detected', { isbn }), 'success');
             proceedWithIsbn(isbn);
           },
-          () => showToast(t('barcode.unsupported'), 'error')
+          (err) => {
+            video.hidden = true;
+            statusBox.innerHTML = `<div class="notice-box danger">${esc(lang === 'zh-HK' ? '無法啟動即時相機掃描，請使用「從相片辨識 / 影相掃描條碼」或手動輸入。' : 'Could not start live camera scan. Use Photo Scan or manual entry.')} (${esc(err?.message || 'Camera error')})</div>`;
+          }
         );
+      });
+
+      body.querySelector('#isbn-photo-input')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在從相片辨識 ISBN 條碼…' : 'Decoding ISBN barcode from photo…')}</div>`;
+        const isbn = await decodeIsbnFromImageFile(file);
+        if (isbn) {
+          showToast(t('barcode.detected', { isbn }), 'success');
+          proceedWithIsbn(isbn);
+        } else {
+          statusBox.innerHTML = `<div class="notice-box danger">${esc(lang === 'zh-HK' ? '無法從相片讀取 ISBN 條碼，請確認條碼清晰對焦或手動輸入。' : 'Could not decode ISBN from photo. Try a clearer shot or enter manually.')}</div>`;
+        }
+        e.target.value = '';
       });
     }
   );

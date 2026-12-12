@@ -18,8 +18,9 @@ function loadImageFromBlob(blob) {
   });
 }
 
-async function resizeImage(img, maxWidth, quality) {
-  const ratio = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+async function resizeImage(img, maxLongEdge, quality) {
+  const longEdge = Math.max(img.naturalWidth, img.naturalHeight);
+  const ratio = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1;
   const width = Math.max(1, Math.round(img.naturalWidth * ratio));
   const height = Math.max(1, Math.round(img.naturalHeight * ratio));
 
@@ -48,15 +49,16 @@ async function resizeImage(img, maxWidth, quality) {
 }
 
 /**
- * Compresses an uploaded/captured image to ~400px width (cover) and ~160px width (thumbnail),
- * preserving aspect ratio as JPEG and producing persistent data:image/jpeg;base64 URLs
- * so iPhone Safari IndexedDB never loses cover images.
+ * Compresses an uploaded/captured image:
+ * - Cover: max 800px long edge, JPEG quality 0.7 (~80-150KB)
+ * - AI upload: max 320px long edge, JPEG quality 0.68 (ultra-fast mobile upload)
+ * - Thumbnail: max 160px long edge, JPEG quality 0.68 (smooth 500+ book grid)
  */
 export async function compressCoverImage(fileOrBlob) {
   const img = await loadImageFromBlob(fileOrBlob);
-  const cover = await resizeImage(img, 400, 0.8);
+  const cover = await resizeImage(img, 800, 0.7);
   const ai = await resizeImage(img, 320, 0.68);
-  const thumb = await resizeImage(img, 160, 0.7);
+  const thumb = await resizeImage(img, 160, 0.68);
   return {
     blob: cover.blob,
     aiBlob: ai.blob,
