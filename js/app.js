@@ -298,25 +298,6 @@ async function renderLobby(main) {
             : `<p style="font-size:0.88rem;color:var(--text-muted);">${esc(t('lobby.noForgotten'))}</p>`
         }
       </div>
-
-      <!-- Brass Achievements -->
-      <div class="wood-panel">
-        <div class="section-heading"><h3>🏅 ${esc(t('lobby.achievements'))}</h3></div>
-        <div class="badge-grid">
-          ${achResult.all
-            .map(
-              (a) => `
-            <div class="brass-badge ${a.unlocked ? 'unlocked' : 'locked'}">
-              <div class="badge-medal" aria-hidden="true">${a.icon}</div>
-              <div style="min-width:0;">
-                <div style="font-weight:600;font-size:0.84rem;">${esc(lang === 'zh-HK' ? a.titleZh : a.titleEn)}</div>
-                <div style="font-size:0.72rem;color:var(--text-muted);">${esc(lang === 'zh-HK' ? a.descZh : a.descEn)}</div>
-              </div>
-            </div>`
-            )
-            .join('')}
-        </div>
-      </div>
     </section>
   `;
 
