@@ -9,7 +9,7 @@ import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLo
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
 import { saveBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl } from './images.js';
-import { recognizeBookCover, lookupBookWithGeminiSearch } from './gemini.js';
+import { recognizeBookCover } from './gemini.js';
 import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
 import { evaluateAchievements } from './achievements.js';
@@ -760,72 +760,120 @@ function mapGoogleBooksVolume(item) {
   };
 }
 
-function isGoogleBooksRecordComplete(rec) {
-  return Boolean(rec && rec.title && rec.authors && rec.authors.length > 0 && rec.description);
+async function fetchJsonWithTimeout(url, timeoutMs = 3000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
- * Unified 2-Tier Book Lookup:
- * Tier 1: Free Google Books API (strict ISBN industryIdentifiers verification + completeness check)
- * Tier 2: Live Google Search Grounded Gemini API (tools: [{ googleSearch: {} }])
+ * Parallel Public Book API Lookup (Google Books + Open Library) with 3s AbortController timeout.
+ * Strictly verifies exact ISBN match; NEVER calls Gemini API to guess book metadata by ISBN.
  */
-async function twoTierBookLookup({ isbn = '', query = '', onStage = null } = {}) {
+async function lookupPublicBookApis({ isbn = '', query = '' } = {}) {
   const cleanIsbn = String(isbn || '').replace(/[^0-9Xx]/g, '').toUpperCase();
   const cleanQuery = String(query || '').trim();
   if ((!cleanIsbn && !cleanQuery) || navigator.onLine === false) {
-    return { matches: [], needsApiKey: false };
+    return [];
   }
 
-  let partialFallback = null;
+  if (cleanIsbn) {
+    const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(cleanIsbn)}&maxResults=5`;
+    const olUrl = `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanIsbn)}&format=json&jscmd=data`;
 
-  // Tier 1: Free Google Books API
-  onStage?.('google_books');
-  try {
-    const url = cleanIsbn
-      ? `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(cleanIsbn)}&maxResults=5`
-      : `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(cleanQuery)}&maxResults=5`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      const items = Array.isArray(data.items) ? data.items.map(mapGoogleBooksVolume) : [];
-      if (cleanIsbn) {
-        // Strict ISBN match against industryIdentifiers
-        const exact = items.find((m) => m.isbn13 === cleanIsbn || m.isbn10 === cleanIsbn);
-        if (exact && isGoogleBooksRecordComplete(exact)) {
-          return { matches: [exact], source: 'google_books', needsApiKey: false };
-        }
-        if (exact) partialFallback = exact;
-      } else if (items.length > 0) {
-        return { matches: items, source: 'google_books', needsApiKey: false };
+    const [gbRes, olRes] = await Promise.allSettled([
+      fetchJsonWithTimeout(gbUrl, 3000),
+      fetchJsonWithTimeout(olUrl, 3000)
+    ]);
+
+    let gbMatch = null;
+    if (gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items)) {
+      const mapped = gbRes.value.items.map(mapGoogleBooksVolume);
+      gbMatch = mapped.find((m) => m.isbn13 === cleanIsbn || m.isbn10 === cleanIsbn) || null;
+    }
+
+    let olMatch = null;
+    if (olRes.status === 'fulfilled' && olRes.value) {
+      const entry = olRes.value[`ISBN:${cleanIsbn}`];
+      if (entry && entry.title) {
+        const yearMatch = String(entry.publish_date || '').match(/\d{4}/);
+        const rawCover = entry.cover?.large || entry.cover?.medium || entry.cover?.small || '';
+        const coverUrl = rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : '';
+        const catHint = (entry.subjects || [])[0]?.name || '';
+        olMatch = {
+          title: entry.title || '',
+          subtitle: entry.subtitle || '',
+          authors: (entry.authors || []).map((a) => a.name).filter(Boolean),
+          isbn13: cleanIsbn.length === 13 ? cleanIsbn : (entry.identifiers?.isbn_13 || [])[0] || '',
+          isbn10: cleanIsbn.length === 10 ? cleanIsbn : (entry.identifiers?.isbn_10 || [])[0] || '',
+          publisher: (entry.publishers || [])[0]?.name || '',
+          publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+          description: typeof entry.notes === 'string' ? entry.notes : (entry.excerpts?.[0]?.text || ''),
+          totalPages: Number(entry.number_of_pages) || 0,
+          categoryHint: catHint,
+          subcategory: catHint,
+          coverUrl
+        };
       }
     }
-  } catch {
-    // Fall through to Tier 2
-  }
 
-  // Tier 2: Live Grounded Gemini Search
-  if (!getGeminiApiKey()) {
-    return {
-      matches: partialFallback ? [partialFallback] : [],
-      source: partialFallback ? 'google_books_partial' : null,
-      needsApiKey: !partialFallback
-    };
-  }
-
-  onStage?.('gemini_search');
-  const grounded = await lookupBookWithGeminiSearch({ isbn: cleanIsbn, query: cleanQuery });
-  if (grounded) {
-    if (!grounded.coverUrl && partialFallback?.coverUrl) {
-      grounded.coverUrl = partialFallback.coverUrl;
+    if (gbMatch && olMatch) {
+      return [
+        {
+          ...olMatch,
+          ...gbMatch,
+          authors: gbMatch.authors.length ? gbMatch.authors : olMatch.authors,
+          publisher: gbMatch.publisher || olMatch.publisher,
+          publicationYear: gbMatch.publicationYear || olMatch.publicationYear,
+          totalPages: gbMatch.totalPages || olMatch.totalPages,
+          description: gbMatch.description || olMatch.description,
+          coverUrl: gbMatch.coverUrl || olMatch.coverUrl,
+          categoryHint: gbMatch.categoryHint || olMatch.categoryHint,
+          subcategory: gbMatch.subcategory || olMatch.subcategory
+        }
+      ];
     }
-    return { matches: [grounded], source: 'gemini_search', needsApiKey: false };
+    if (gbMatch) return [gbMatch];
+    if (olMatch) return [olMatch];
+    return [];
   }
 
-  return {
-    matches: partialFallback ? [partialFallback] : [],
-    source: partialFallback ? 'google_books_partial' : null,
-    needsApiKey: false
-  };
+  // Keyword search (Title / Author) via Google Books + Open Library in parallel
+  const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(cleanQuery)}&maxResults=5`;
+  const olUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(cleanQuery)}&limit=5`;
+  const [gbRes, olRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(gbUrl, 3000),
+    fetchJsonWithTimeout(olUrl, 3000)
+  ]);
+
+  if (gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items) && gbRes.value.items.length > 0) {
+    return gbRes.value.items.map(mapGoogleBooksVolume);
+  }
+  if (olRes.status === 'fulfilled' && Array.isArray(olRes.value?.docs) && olRes.value.docs.length > 0) {
+    return olRes.value.docs.map((doc) => ({
+      title: doc.title || '',
+      subtitle: doc.subtitle || '',
+      authors: doc.author_name || [],
+      isbn13: (doc.isbn || []).find((x) => x.length === 13) || '',
+      isbn10: (doc.isbn || []).find((x) => x.length === 10) || '',
+      publisher: (doc.publisher || [])[0] || '',
+      publicationYear: doc.first_publish_year || null,
+      description: '',
+      totalPages: Number(doc.number_of_pages_median) || 0,
+      categoryHint: (doc.subject || [])[0] || '',
+      subcategory: (doc.subject || [])[0] || '',
+      coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : ''
+    }));
+  }
+  return [];
 }
 
 async function openBookFormModal({ book = null, prefill = {} } = {}) {
@@ -845,6 +893,15 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
     `
       <form id="book-form" class="stack-md">
         ${data.needsReview ? `<div class="notice-box">⚠️ ${esc(t('ai.lowConfidence'))}</div>` : ''}
+        ${
+          data.isbnNotFoundNotice
+            ? `<div class="notice-box">💡 ${esc(
+                lang === 'zh-HK'
+                  ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
+                  : 'This book was not found in public databases. Tap "Replace / Upload Cover Image" to scan the cover with AI, or use voice/manual input.'
+              )}</div>`
+            : ''
+        }
         <div class="field">
           <label>${esc(t('book.cover'))}</label>
           <div style="display:flex;align-items:center;gap:12px;">
@@ -1031,30 +1088,14 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           return;
         }
         const resultsBox = body.querySelector('#online-search-results');
-        const { matches, needsApiKey } = await twoTierBookLookup({
-          isbn: isbnVal,
-          query: q,
-          onStage: (stage) => {
-            const label =
-              stage === 'google_books'
-                ? lang === 'zh-HK'
-                  ? '正在搜尋 Google Books...'
-                  : 'Searching Google Books...'
-                : lang === 'zh-HK'
-                ? '正在透過 Google 連網搜尋繁體書目...'
-                : 'Searching live Google results via Gemini...';
-            resultsBox.innerHTML = `<div class="notice-box">🔍 ${esc(label)}</div>`;
-          }
-        });
+        resultsBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在並行搜尋公開書庫（Google Books / Open Library）...' : 'Searching public book databases...')}</div>`;
+        const matches = await lookupPublicBookApis({ isbn: isbnVal, query: q });
         if (!matches.length) {
-          const emptyMsg = needsApiKey
-            ? lang === 'zh-HK'
-              ? '免費資料庫暫無此書，請設定 Gemini API Key 以啟用連網搜尋，或手動填寫'
-              : 'Not found in free database. Configure Gemini API Key for live search, or enter manually.'
-            : lang === 'zh-HK'
-            ? '網上暫無此書詳細資料，請手動或語音輸入補充'
-            : 'No online details found. Please enter manually or via voice.';
-          resultsBox.innerHTML = `<div class="notice-box">${esc(emptyMsg)}</div>`;
+          resultsBox.innerHTML = `<div class="notice-box">${esc(
+            lang === 'zh-HK'
+              ? '公開資料庫暫無此港台書目，建議直接點擊上方「更換／上傳封面圖片」拍攝書本封面，由 AI 視覺讀取書名與作者（或使用語音輸入）。'
+              : 'Not found in public databases. Try scanning the cover with AI or entering manually.'
+          )}</div>`;
           return;
         }
         resultsBox.innerHTML = matches
@@ -1942,28 +1983,14 @@ function openBarcodeModal() {
           return;
         }
 
-        // Automatically run 2-tier lookup (Google Books -> Grounded Gemini Search)
+        // Fast parallel public API lookup (Google Books + Open Library, 3s timeout, zero AI hallucination)
         let prefill = clean.length === 13 ? { isbn13: clean } : { isbn10: clean };
         let foundAny = false;
-        let needsApiKey = false;
 
         if (navigator.onLine !== false) {
-          const res = await twoTierBookLookup({
-            isbn: clean,
-            onStage: (stage) => {
-              const label =
-                stage === 'google_books'
-                  ? lang === 'zh-HK'
-                    ? '正在搜尋 Google Books...'
-                    : 'Searching Google Books...'
-                  : lang === 'zh-HK'
-                  ? '正在透過 Google 連網搜尋繁體書目...'
-                  : 'Searching live Google results via Gemini...';
-              statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(label)}</div>`;
-            }
-          });
-          needsApiKey = res.needsApiKey;
-          const found = res.matches[0] || null;
+          statusBox.innerHTML = `<div class="notice-box">⚡ ${esc(lang === 'zh-HK' ? '正在並行查詢公開書庫...' : 'Searching public book databases...')}</div>`;
+          const matches = await lookupPublicBookApis({ isbn: clean });
+          const found = matches[0] || null;
           if (found) {
             foundAny = true;
             let coverImageId = null;
@@ -1989,17 +2016,10 @@ function openBarcodeModal() {
           }
         }
 
-        openBookFormModal({ prefill });
         if (!foundAny) {
-          const fallbackMsg = needsApiKey
-            ? lang === 'zh-HK'
-              ? '免費資料庫暫無此書，請設定 Gemini API Key 以啟用連網搜尋，或手動填寫'
-              : 'Not found in free database. Configure Gemini API Key for live search, or enter manually.'
-            : lang === 'zh-HK'
-            ? '網上暫無此書詳細資料，請手動或語音輸入補充'
-            : 'No online details found for this book. Please enter manually or via voice.';
-          showToast(fallbackMsg, 'info');
+          prefill.isbnNotFoundNotice = true;
         }
+        openBookFormModal({ prefill });
       };
 
       body.querySelector('#manual-isbn-form')?.addEventListener('submit', (e) => {
