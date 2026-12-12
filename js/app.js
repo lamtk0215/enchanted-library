@@ -1847,13 +1847,80 @@ function openAiCaptureModal(useCamera = false) {
   );
 }
 
+async function lookupBookByIsbnOnline(isbn) {
+  const clean = String(isbn || '').replace(/[^0-9Xx]/g, '');
+  if (!clean || navigator.onLine === false) return null;
+
+  // 1. Google Books API by ISBN
+  try {
+    const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(clean)}&maxResults=1`);
+    if (res.ok) {
+      const data = await res.json();
+      const info = data.items?.[0]?.volumeInfo;
+      if (info) {
+        const ids = info.industryIdentifiers || [];
+        const isbn13 = ids.find((x) => x.type === 'ISBN_13')?.identifier || (clean.length === 13 ? clean : '');
+        const isbn10 = ids.find((x) => x.type === 'ISBN_10')?.identifier || (clean.length === 10 ? clean : '');
+        const thumb = info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail || '';
+        const coverUrl = thumb ? thumb.replace(/^http:\/\//i, 'https://') : '';
+        const yearMatch = String(info.publishedDate || '').match(/\d{4}/);
+        return {
+          title: info.title || '',
+          subtitle: info.subtitle || '',
+          authors: info.authors || [],
+          isbn13,
+          isbn10,
+          publisher: info.publisher || '',
+          publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+          description: info.description || '',
+          totalPages: Number(info.pageCount) || 0,
+          categoryHint: (info.categories || [])[0] || '',
+          coverUrl
+        };
+      }
+    }
+  } catch {
+    // Fallback to Open Library
+  }
+
+  // 2. Open Library fallback by ISBN
+  try {
+    const res = await fetch(`https://openlibrary.org/search.json?isbn=${encodeURIComponent(clean)}&limit=1`);
+    if (res.ok) {
+      const data = await res.json();
+      const doc = data.docs?.[0];
+      if (doc) {
+        return {
+          title: doc.title || '',
+          subtitle: doc.subtitle || '',
+          authors: doc.author_name || [],
+          isbn13: clean.length === 13 ? clean : (doc.isbn || []).find((x) => x.length === 13) || '',
+          isbn10: clean.length === 10 ? clean : (doc.isbn || []).find((x) => x.length === 10) || '',
+          publisher: (doc.publisher || [])[0] || '',
+          publicationYear: doc.first_publish_year || null,
+          description: '',
+          totalPages: Number(doc.number_of_pages_median) || 0,
+          categoryHint: (doc.subject || [])[0] || '',
+          coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : ''
+        };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
 function openBarcodeModal() {
   const lang = getLang();
   openModal(
     t('barcode.title'),
     `
       <div class="stack-md">
-        <video id="isbn-video" playsinline muted style="width:100%;max-height:240px;border-radius:10px;background:#000;" hidden></video>
+        <div id="isbn-video-wrap" style="position:relative;border-radius:10px;overflow:hidden;background:#000;" hidden>
+          <video id="isbn-video" playsinline muted style="width:100%;max-height:240px;display:block;object-fit:cover;"></video>
+          <div aria-hidden="true" style="position:absolute;left:12%;top:32%;width:76%;height:36%;border:2px solid var(--brass-bright);border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,0.42);pointer-events:none;"></div>
+        </div>
         <div id="isbn-status-box"></div>
         <div class="row-wrap">
           <button type="button" class="btn btn-brass" id="btn-start-scan" style="flex:1;">📷 ${esc(t('barcode.startCamera'))}</button>
@@ -1870,6 +1937,7 @@ function openBarcodeModal() {
     `,
     (body) => {
       const statusBox = body.querySelector('#isbn-status-box');
+      const videoWrap = body.querySelector('#isbn-video-wrap');
       const video = body.querySelector('#isbn-video');
 
       const proceedWithIsbn = async (isbn) => {
@@ -1884,9 +1952,37 @@ function openBarcodeModal() {
           openBookDetailModal(existing[0].id);
           return;
         }
-        openBookFormModal({
-          prefill: clean.length === 13 ? { isbn13: clean } : { isbn10: clean }
-        });
+
+        // Automatically query online book metadata & real cover by ISBN
+        let prefill = clean.length === 13 ? { isbn13: clean } : { isbn10: clean };
+        if (navigator.onLine !== false) {
+          statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? `已讀取 ISBN ${clean}，正在自動搜尋書籍資料與封面…` : `ISBN ${clean} detected — auto-filling book details…`)}</div>`;
+          const found = await lookupBookByIsbnOnline(clean);
+          if (found) {
+            let coverImageId = null;
+            if (found.coverUrl) {
+              try {
+                const imgRes = await fetch(found.coverUrl);
+                if (imgRes.ok) {
+                  const blob = await imgRes.blob();
+                  const saved = await saveBookImage(blob, null);
+                  coverImageId = saved.id;
+                }
+              } catch {
+                // Non-fatal if remote cover blocks CORS
+              }
+            }
+            const categoryId = found.categoryHint ? await findCategoryByCodeOrName(found.categoryHint) : 'cat-unclassified';
+            prefill = {
+              ...prefill,
+              ...found,
+              categoryId,
+              coverImageId
+            };
+          }
+        }
+
+        openBookFormModal({ prefill });
       };
 
       body.querySelector('#manual-isbn-form')?.addEventListener('submit', (e) => {
@@ -1895,16 +1991,17 @@ function openBarcodeModal() {
       });
 
       body.querySelector('#btn-start-scan')?.addEventListener('click', async () => {
-        video.hidden = false;
+        videoWrap.hidden = false;
         statusBox.innerHTML = `<div class="notice-box">📷 ${esc(t('barcode.scanning'))}</div>`;
         activeBarcodeStop = await startIsbnScanner(
           video,
           (isbn) => {
+            videoWrap.hidden = true;
             showToast(t('barcode.detected', { isbn }), 'success');
             proceedWithIsbn(isbn);
           },
           (err) => {
-            video.hidden = true;
+            videoWrap.hidden = true;
             statusBox.innerHTML = `<div class="notice-box danger">${esc(lang === 'zh-HK' ? '無法啟動即時相機掃描，請使用「從相片辨識 / 影相掃描條碼」或手動輸入。' : 'Could not start live camera scan. Use Photo Scan or manual entry.')} (${esc(err?.message || 'Camera error')})</div>`;
           }
         );
@@ -1913,15 +2010,15 @@ function openBarcodeModal() {
       body.querySelector('#isbn-photo-input')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在從相片辨識 ISBN 條碼…' : 'Decoding ISBN barcode from photo…')}</div>`;
-        const isbn = await decodeIsbnFromImageFile(file);
+        statusBox.innerHTML = `<div class="notice-box">⚡ ${esc(lang === 'zh-HK' ? '正在本機極速掃描 ISBN 條碼…' : 'Decoding ISBN barcode locally…')}</div>`;
+        const isbn = await decodeIsbnFromImageFile(file, 3000);
+        e.target.value = '';
         if (isbn) {
           showToast(t('barcode.detected', { isbn }), 'success');
           proceedWithIsbn(isbn);
         } else {
-          statusBox.innerHTML = `<div class="notice-box danger">${esc(lang === 'zh-HK' ? '無法從相片讀取 ISBN 條碼，請確認條碼清晰對焦或手動輸入。' : 'Could not decode ISBN from photo. Try a clearer shot or enter manually.')}</div>`;
+          statusBox.innerHTML = `<div class="notice-box danger">${esc(lang === 'zh-HK' ? '無法清晰讀取條碼，請對準條碼重試或直接輸入 ISBN' : 'Could not clearly read barcode. Align barcode and retry or enter ISBN directly.')}</div>`;
         }
-        e.target.value = '';
       });
     }
   );
