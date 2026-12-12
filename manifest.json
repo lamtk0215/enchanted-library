@@ -1,7 +1,7 @@
 {
   "name": "THE ENCHANTED LIBRARY",
   "short_name": "Enchanted Lib",
-  "description": "Your Personal World of Knowledge. Private, offline-first personal magical library PWA.",
+  "description": "Your Personal World of Knowledge. Private, offline-first personal library PWA.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

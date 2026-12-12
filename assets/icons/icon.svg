@@ -1,36 +1,77 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <radialGradient id="bg" cx="50%" cy="40%" r="65%">
+    <radialGradient id="iconBg" cx="50%" cy="42%" r="65%">
       <stop offset="0%" stop-color="#35251B"/>
       <stop offset="100%" stop-color="#1B1410"/>
     </radialGradient>
-    <linearGradient id="brass" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="owlBrass" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#E6C567"/>
-      <stop offset="50%" stop-color="#C59B27"/>
-      <stop offset="100%" stop-color="#8A6914"/>
+      <stop offset="55%" stop-color="#C59B27"/>
+      <stop offset="100%" stop-color="#8C6B16"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFA726" stop-opacity="0.9"/>
+    <linearGradient id="owlBronze" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5B3F2B"/>
+      <stop offset="100%" stop-color="#2D1D14"/>
+    </linearGradient>
+    <radialGradient id="heartGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE082"/>
+      <stop offset="55%" stop-color="#FFA726"/>
+      <stop offset="100%" stop-color="#C59B27"/>
+    </radialGradient>
+    <radialGradient id="ambientCandle" cx="50%" cy="48%" r="44%">
+      <stop offset="0%" stop-color="#FFA726" stop-opacity="0.22"/>
       <stop offset="100%" stop-color="#FFA726" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="url(#brass)" stroke-width="8" stroke-opacity="0.7"/>
-  <circle cx="256" cy="256" r="150" fill="url(#glow)" opacity="0.22"/>
-  <!-- Open Enchanted Book -->
-  <path d="M112 328 C112 290, 175 274, 256 296 C337 274, 400 290, 400 328 L400 368 C337 346, 285 352, 256 372 C227 352, 175 346, 112 368 Z" fill="#EFE4CE" stroke="url(#brass)" stroke-width="7" stroke-linejoin="round"/>
-  <path d="M256 296 L256 372" stroke="#8A6914" stroke-width="5"/>
-  <!-- Stylized Mechanical Owl Silhouette -->
-  <ellipse cx="256" cy="212" rx="66" ry="72" fill="#35251B" stroke="url(#brass)" stroke-width="8"/>
-  <path d="M196 154 L224 172 L208 188 Z" fill="url(#brass)"/>
-  <path d="M316 154 L288 172 L304 188 Z" fill="url(#brass)"/>
-  <!-- Round Scholar Glasses -->
-  <circle cx="228" cy="202" r="22" fill="#1B1410" stroke="url(#brass)" stroke-width="6"/>
-  <circle cx="284" cy="202" r="22" fill="#1B1410" stroke="url(#brass)" stroke-width="6"/>
-  <line x1="250" y1="202" x2="262" y2="202" stroke="url(#brass)" stroke-width="6"/>
-  <circle cx="228" cy="202" r="9" fill="#FFA726"/>
-  <circle cx="284" cy="202" r="9" fill="#FFA726"/>
-  <polygon points="256,216 246,232 266,232" fill="url(#brass)"/>
-  <!-- Clockwork Heart -->
-  <circle cx="256" cy="256" r="14" fill="#FFA726" stroke="url(#brass)" stroke-width="4"/>
+
+  <!-- Full-bleed Deep Walnut Background (clean for iOS squircle mask) -->
+  <rect width="512" height="512" fill="url(#iconBg)"/>
+  <circle cx="256" cy="248" r="210" fill="url(#ambientCandle)"/>
+  <rect x="20" y="20" width="472" height="472" rx="88" fill="none" stroke="url(#owlBrass)" stroke-width="6" stroke-opacity="0.55"/>
+
+  <!-- Exact Mechanical Owl Librarian scaled cleanly from 200x200 to 512x512 -->
+  <g transform="translate(36, 36) scale(2.2)">
+    <!-- Antique Wooden Perch -->
+    <rect x="28" y="168" width="144" height="12" rx="6" fill="#4A3426" stroke="#8C6B16" stroke-width="2"/>
+    <circle cx="36" cy="174" r="4" fill="#C59B27"/>
+    <circle cx="164" cy="174" r="4" fill="#C59B27"/>
+
+    <!-- Mechanical Wings -->
+    <path d="M58 92 C32 104, 30 138, 54 152 C62 140, 64 114, 62 92 Z" fill="url(#owlBronze)" stroke="url(#owlBrass)" stroke-width="3"/>
+    <path d="M142 92 C168 104, 170 138, 146 152 C138 140, 136 114, 138 92 Z" fill="url(#owlBronze)" stroke="url(#owlBrass)" stroke-width="3"/>
+
+    <!-- Torso -->
+    <ellipse cx="100" cy="118" rx="44" ry="48" fill="url(#owlBronze)" stroke="url(#owlBrass)" stroke-width="3.5"/>
+    <!-- Brass Chest Plate -->
+    <path d="M72 108 Q100 96 128 108 L120 150 Q100 160 80 150 Z" fill="#2A1C14" stroke="url(#owlBrass)" stroke-width="2"/>
+
+    <!-- Clockwork Heart & Gear -->
+    <circle cx="100" cy="124" r="16" fill="none" stroke="url(#owlBrass)" stroke-width="2.5" stroke-dasharray="5 3"/>
+    <circle cx="100" cy="124" r="9" fill="url(#heartGlow)" stroke="#E6C567" stroke-width="1.5"/>
+
+    <!-- Ear Tufts -->
+    <polygon points="62,56 76,42 82,62" fill="url(#owlBrass)"/>
+    <polygon points="138,56 124,42 118,62" fill="url(#owlBrass)"/>
+
+    <!-- Head -->
+    <ellipse cx="100" cy="72" rx="38" ry="30" fill="url(#owlBronze)" stroke="url(#owlBrass)" stroke-width="3.5"/>
+
+    <!-- Scholar Glasses -->
+    <circle cx="84" cy="72" r="14" fill="#1B1410" stroke="url(#owlBrass)" stroke-width="3.5"/>
+    <circle cx="116" cy="72" r="14" fill="#1B1410" stroke="url(#owlBrass)" stroke-width="3.5"/>
+    <line x1="98" y1="72" x2="102" y2="72" stroke="url(#owlBrass)" stroke-width="3.5"/>
+
+    <!-- Glowing Amber Pupils -->
+    <circle cx="84" cy="72" r="5.5" fill="#FFA726"/>
+    <circle cx="116" cy="72" r="5.5" fill="#FFA726"/>
+    <circle cx="86" cy="70" r="1.8" fill="#FFF8E1"/>
+    <circle cx="118" cy="70" r="1.8" fill="#FFF8E1"/>
+
+    <!-- Beak -->
+    <polygon points="100,79 93,90 107,90" fill="url(#owlBrass)"/>
+
+    <!-- Claws -->
+    <path d="M84 162 L80 172 M88 162 L88 172 M92 162 L96 172" stroke="url(#owlBrass)" stroke-width="3" stroke-linecap="round"/>
+    <path d="M108 162 L104 172 M112 162 L112 172 M116 162 L120 172" stroke="url(#owlBrass)" stroke-width="3" stroke-linecap="round"/>
+  </g>
 </svg>
