@@ -9,7 +9,7 @@ import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLo
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
 import { saveBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl } from './images.js';
-import { recognizeBookCover } from './gemini.js';
+import { recognizeBookCover, lookupBookByIsbnWithGemini } from './gemini.js';
 import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
 import { evaluateAchievements } from './achievements.js';
@@ -934,7 +934,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           </div>
           <div class="field">
             <label>${esc(t('book.totalPages'))}</label>
-            <input class="input" id="bf-totalPages" type="number" min="0" name="copyTotalPages" value="0" />
+            <input class="input" id="bf-totalPages" type="number" min="0" name="copyTotalPages" value="${Number(data.totalPages) || 0}" />
           </div>
         `
             : ''
@@ -1851,13 +1851,13 @@ async function lookupBookByIsbnOnline(isbn) {
   const clean = String(isbn || '').replace(/[^0-9Xx]/g, '');
   if (!clean || navigator.onLine === false) return null;
 
-  // 1. Google Books API by ISBN
+  // Tier 1: Google Books API
   try {
     const res = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(clean)}&maxResults=1`);
     if (res.ok) {
       const data = await res.json();
       const info = data.items?.[0]?.volumeInfo;
-      if (info) {
+      if (info && info.title) {
         const ids = info.industryIdentifiers || [];
         const isbn13 = ids.find((x) => x.type === 'ISBN_13')?.identifier || (clean.length === 13 ? clean : '');
         const isbn10 = ids.find((x) => x.type === 'ISBN_10')?.identifier || (clean.length === 10 ? clean : '');
@@ -1880,34 +1880,50 @@ async function lookupBookByIsbnOnline(isbn) {
       }
     }
   } catch {
-    // Fallback to Open Library
+    // Fall through to Tier 2
   }
 
-  // 2. Open Library fallback by ISBN
+  // Tier 2: Open Library Books API
   try {
-    const res = await fetch(`https://openlibrary.org/search.json?isbn=${encodeURIComponent(clean)}&limit=1`);
+    const res = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(clean)}&format=json&jscmd=data`);
     if (res.ok) {
       const data = await res.json();
-      const doc = data.docs?.[0];
-      if (doc) {
+      const entry = data[`ISBN:${clean}`];
+      if (entry && entry.title) {
+        const yearMatch = String(entry.publish_date || '').match(/\d{4}/);
+        const rawCover = entry.cover?.large || entry.cover?.medium || entry.cover?.small || '';
+        const coverUrl = rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : '';
         return {
-          title: doc.title || '',
-          subtitle: doc.subtitle || '',
-          authors: doc.author_name || [],
-          isbn13: clean.length === 13 ? clean : (doc.isbn || []).find((x) => x.length === 13) || '',
-          isbn10: clean.length === 10 ? clean : (doc.isbn || []).find((x) => x.length === 10) || '',
-          publisher: (doc.publisher || [])[0] || '',
-          publicationYear: doc.first_publish_year || null,
-          description: '',
-          totalPages: Number(doc.number_of_pages_median) || 0,
-          categoryHint: (doc.subject || [])[0] || '',
-          coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : ''
+          title: entry.title || '',
+          subtitle: entry.subtitle || '',
+          authors: (entry.authors || []).map((a) => a.name).filter(Boolean),
+          isbn13: clean.length === 13 ? clean : (entry.identifiers?.isbn_13 || [])[0] || '',
+          isbn10: clean.length === 10 ? clean : (entry.identifiers?.isbn_10 || [])[0] || '',
+          publisher: (entry.publishers || [])[0]?.name || '',
+          publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+          description: typeof entry.notes === 'string' ? entry.notes : (entry.excerpts?.[0]?.text || ''),
+          totalPages: Number(entry.number_of_pages) || 0,
+          categoryHint: (entry.subjects || [])[0]?.name || '',
+          coverUrl
         };
       }
     }
   } catch {
-    // Ignore
+    // Fall through to Tier 3
   }
+
+  // Tier 3: Gemini AI smart fallback (for Traditional Chinese / local books if API key is configured)
+  if (getGeminiApiKey()) {
+    const aiBook = await lookupBookByIsbnWithGemini(clean);
+    if (aiBook) {
+      return {
+        ...aiBook,
+        isbn13: clean.length === 13 ? clean : '',
+        isbn10: clean.length === 10 ? clean : ''
+      };
+    }
+  }
+
   return null;
 }
 
@@ -1953,12 +1969,14 @@ function openBarcodeModal() {
           return;
         }
 
-        // Automatically query online book metadata & real cover by ISBN
+        // Automatically query 3-tier online book metadata & real cover by ISBN
         let prefill = clean.length === 13 ? { isbn13: clean } : { isbn10: clean };
+        let foundAny = false;
         if (navigator.onLine !== false) {
-          statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? `已讀取 ISBN ${clean}，正在自動搜尋書籍資料與封面…` : `ISBN ${clean} detected — auto-filling book details…`)}</div>`;
+          statusBox.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在搜尋書籍資料...' : 'Searching book details...')}</div>`;
           const found = await lookupBookByIsbnOnline(clean);
           if (found) {
+            foundAny = true;
             let coverImageId = null;
             if (found.coverUrl) {
               try {
@@ -1969,7 +1987,7 @@ function openBarcodeModal() {
                   coverImageId = saved.id;
                 }
               } catch {
-                // Non-fatal if remote cover blocks CORS
+                // Non-fatal if remote cover blocks CORS; keep blank cover (never barcode photo)
               }
             }
             const categoryId = found.categoryHint ? await findCategoryByCodeOrName(found.categoryHint) : 'cat-unclassified';
@@ -1983,6 +2001,14 @@ function openBarcodeModal() {
         }
 
         openBookFormModal({ prefill });
+        if (!foundAny) {
+          showToast(
+            lang === 'zh-HK'
+              ? '網上暫無此 ISBN 詳細資料，請手動或語音輸入書名補充'
+              : 'No online details found for this ISBN. Please enter the title manually or via voice.',
+            'info'
+          );
+        }
       };
 
       body.querySelector('#manual-isbn-form')?.addEventListener('submit', (e) => {

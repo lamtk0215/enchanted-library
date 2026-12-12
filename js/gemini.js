@@ -221,3 +221,77 @@ export async function recognizeBookCover(
     categoryId
   };
 }
+
+const ISBN_LOOKUP_PROMPT = (isbn) => `You are a meticulous library cataloger specializing in Traditional Chinese (Hong Kong/Taiwan) and English books.
+Look up the book with ISBN ${isbn}.
+If you are NOT confident you know this exact ISBN, return {"found": false}.
+If you know this book, return ONLY valid JSON (no markdown fences):
+{
+  "found": true,
+  "title": string | null,
+  "subtitle": string | null,
+  "authors": string[] | null,
+  "publisher": string | null,
+  "publicationYear": number | null,
+  "totalPages": number | null,
+  "description": string | null,
+  "categoryCode": "000"|"100"|"200"|"300"|"400"|"500"|"600"|"700"|"800"|"900"|"UNCLASSIFIED",
+  "subcategory": string | null
+}`;
+
+/**
+ * Tier-3 AI fallback: queries Gemini by ISBN when Google Books and Open Library have no record.
+ * Never logs API keys or request headers.
+ */
+export async function lookupBookByIsbnWithGemini(isbn, { fetchImpl = fetch } = {}) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  const apiKey = sanitizeLine(getGeminiApiKey());
+  if (!apiKey) return null;
+
+  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-flash-latest');
+  const baseUrl = sanitizeLine(
+    (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
+  );
+  const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      keepalive: false,
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-goog-api-key': apiKey
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: ISBN_LOOKUP_PROMPT(isbn) }] }],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingBudget: 0 }
+        }
+      })
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    if (!parsed || parsed.found === false || !parsed.title) return null;
+
+    return {
+      title: String(parsed.title || '').trim(),
+      subtitle: String(parsed.subtitle || '').trim(),
+      authors: Array.isArray(parsed.authors) ? parsed.authors.map((a) => String(a).trim()).filter(Boolean) : [],
+      publisher: String(parsed.publisher || '').trim(),
+      publicationYear: typeof parsed.publicationYear === 'number' ? parsed.publicationYear : null,
+      totalPages: typeof parsed.totalPages === 'number' ? parsed.totalPages : 0,
+      description: String(parsed.description || '').trim(),
+      categoryHint: parsed.categoryCode || 'UNCLASSIFIED',
+      subcategory: String(parsed.subcategory || '').trim(),
+      coverUrl: ''
+    };
+  } catch {
+    return null;
+  }
+}
