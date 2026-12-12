@@ -71,8 +71,7 @@ export async function compressCoverImage(fileOrBlob) {
   };
 }
 
-export async function saveBookImage(fileOrBlob, bookId = null, type = 'cover') {
-  const compressed = await compressCoverImage(fileOrBlob);
+export async function saveCompressedBookImage(compressed, bookId = null, type = 'cover') {
   const record = {
     id: generateId(),
     bookId,
@@ -91,6 +90,73 @@ export async function saveBookImage(fileOrBlob, bookId = null, type = 'cover') {
     thumbUrlCache.set(record.id, record.thumbDataUrl);
   }
   return { ...record, aiBlob: compressed.aiBlob };
+}
+
+export async function saveBookImage(fileOrBlob, bookId = null, type = 'cover') {
+  const compressed = await compressCoverImage(fileOrBlob);
+  return saveCompressedBookImage(compressed, bookId, type);
+}
+
+export async function deleteImagesForBook(bookId, coverImageId = null) {
+  const byBook = await db.book_images.where('bookId').equals(bookId).toArray();
+  const idsToDelete = new Set(byBook.map((i) => i.id));
+  if (coverImageId) idsToDelete.add(coverImageId);
+  if (idsToDelete.size > 0) {
+    await db.book_images.bulkDelete([...idsToDelete]);
+    for (const id of idsToDelete) thumbUrlCache.delete(id);
+  }
+  return idsToDelete.size;
+}
+
+/**
+ * Scans IndexedDB book_images for orphan records (no matching book or wishlist)
+ * and deletes them, plus clears any non-current Cache Storage buckets.
+ */
+export async function cleanupOrphanImagesAndCaches() {
+  const [books, wishlists, images] = await Promise.all([
+    db.books.toArray(),
+    db.wishlists.toArray(),
+    db.book_images.toArray()
+  ]);
+
+  const validBookIds = new Set(books.map((b) => b.id));
+  const referencedImageIds = new Set([
+    ...books.map((b) => b.coverImageId).filter(Boolean),
+    ...wishlists.map((w) => w.coverImageId).filter(Boolean)
+  ]);
+
+  const orphanIds = images
+    .filter((img) => {
+      const hasValidBook = img.bookId && validBookIds.has(img.bookId);
+      const isReferenced = referencedImageIds.has(img.id);
+      return !hasValidBook && !isReferenced;
+    })
+    .map((img) => img.id);
+
+  if (orphanIds.length > 0) {
+    await db.book_images.bulkDelete(orphanIds);
+    for (const id of orphanIds) thumbUrlCache.delete(id);
+  }
+
+  let removedCaches = 0;
+  if (typeof caches !== 'undefined') {
+    try {
+      const keys = await caches.keys();
+      // Keep only the latest pocket-library cache
+      const sorted = keys.filter((k) => k.startsWith('pocket-library-')).sort();
+      const latest = sorted[sorted.length - 1];
+      for (const k of keys) {
+        if (k !== latest) {
+          await caches.delete(k);
+          removedCaches++;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { removedImages: orphanIds.length, removedCaches };
 }
 
 export async function linkImageToBook(imageId, bookId) {

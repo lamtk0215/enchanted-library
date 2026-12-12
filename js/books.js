@@ -106,6 +106,32 @@ export async function restoreBook(bookId) {
   });
 }
 
+/**
+ * Permanently cascade-deletes a book and all associated copies, cover images,
+ * reading logs, notes, and recommendations to immediately free IndexedDB storage.
+ */
+export async function permanentlyDeleteBook(bookId) {
+  await db.transaction(
+    'rw',
+    [db.books, db.book_copies, db.book_images, db.reading_logs, db.notes, db.recommendations],
+    async () => {
+      const book = await db.books.get(bookId);
+      const imagesByBook = await db.book_images.where('bookId').equals(bookId).toArray();
+      const imageIds = new Set(imagesByBook.map((i) => i.id));
+      if (book?.coverImageId) imageIds.add(book.coverImageId);
+
+      if (imageIds.size > 0) {
+        await db.book_images.bulkDelete([...imageIds]);
+      }
+      await db.book_copies.where('bookId').equals(bookId).delete();
+      await db.notes.where('bookId').equals(bookId).delete();
+      await db.reading_logs.where('bookId').equals(bookId).delete();
+      await db.recommendations.where('bookId').equals(bookId).delete();
+      await db.books.delete(bookId);
+    }
+  );
+}
+
 export async function getBookById(bookId) {
   return db.books.get(bookId);
 }

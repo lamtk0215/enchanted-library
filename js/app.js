@@ -2,13 +2,13 @@ import { initDatabase, db, todayDateStr } from './database.js';
 import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
 import { t, getLang, setLang, toggleLang } from './i18n.js';
 import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel, findCategoryByCodeOrName } from './categories.js';
-import { createBookWithCopy, updateBook, softDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
+import { createBookWithCopy, updateBook, permanentlyDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
 import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress } from './copies.js';
 import { addNote, deleteNote, getNotesForBook } from './notes.js';
 import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation } from './reading.js';
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
-import { saveBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl } from './images.js';
+import { compressCoverImage, saveCompressedBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl, clearThumbnailCache, cleanupOrphanImagesAndCaches } from './images.js';
 import { recognizeBookCover } from './gemini.js';
 import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
@@ -671,9 +671,18 @@ async function openBookDetailModal(bookId) {
       body.querySelector('#btn-add-copy')?.addEventListener('click', () => openCopyFormModal(book.id));
 
       body.querySelector('#btn-delete-book')?.addEventListener('click', async () => {
-        await softDeleteBook(book.id);
+        const lang = getLang();
+        const ok = window.confirm(
+          lang === 'zh-HK'
+            ? `確定要徹底刪除「${book.title}」及其封面圖片、副本與筆記嗎？此操作將立即釋放本機儲存空間。`
+            : `Permanently delete "${book.title}" along with its cover image, copies, and notes? This will immediately free local storage.`
+        );
+        if (!ok) return;
+        await permanentlyDeleteBook(book.id);
+        clearThumbnailCache();
+        await getStorageEstimate();
         state.dailyRec = null;
-        showToast(t('book.deleted'), 'info');
+        showToast(lang === 'zh-HK' ? '已徹底刪除書籍並釋放本機空間' : 'Book and cover permanently deleted', 'info');
         closeModal();
         renderCurrentRoute();
       });
@@ -885,7 +894,8 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const lang = getLang();
   const data = book || prefill;
   let uploadedImageId = data.coverImageId || null;
-  const initialCoverUrl = uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null;
+  let pendingCompressedCover = data.pendingCompressedCover || null;
+  const initialCoverUrl = pendingCompressedCover?.dataUrl || (uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null);
 
   openModal(
     book ? t('library.editBook') : t('addMenu.manualEntry'),
@@ -1112,11 +1122,10 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
                 const imgRes = await fetch(m.coverUrl);
                 if (imgRes.ok) {
                   const blob = await imgRes.blob();
-                  const saved = await saveBookImage(blob, book?.id || null);
-                  uploadedImageId = saved.id;
+                  pendingCompressedCover = await compressCoverImage(blob);
                   const previewBox = body.querySelector('#book-form-cover-preview');
-                  if (previewBox && saved.dataUrl) {
-                    previewBox.innerHTML = `<img src="${saved.dataUrl}" alt="Cover preview" />`;
+                  if (previewBox && pendingCompressedCover.dataUrl) {
+                    previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
                   }
                 }
               } catch {
@@ -1133,13 +1142,12 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          const saved = await saveBookImage(file, book?.id || null);
-          uploadedImageId = saved.id;
+          pendingCompressedCover = await compressCoverImage(file);
           const previewBox = body.querySelector('#book-form-cover-preview');
-          if (previewBox && saved.dataUrl) {
-            previewBox.innerHTML = `<img src="${saved.dataUrl}" alt="Cover preview" />`;
+          if (previewBox && pendingCompressedCover.dataUrl) {
+            previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
           }
-          showToast(lang === 'zh-HK' ? '封面已壓縮並儲存' : 'Cover compressed & saved', 'success');
+          showToast(lang === 'zh-HK' ? '封面已壓縮（按儲存後寫入本機）' : 'Cover compressed (will save on submit)', 'success');
         } catch (err) {
           showToast(err.message, 'error');
         }
@@ -1148,23 +1156,31 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
       body.querySelector('#book-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const bookPayload = {
-          title: fd.get('title'),
-          subtitle: fd.get('subtitle'),
-          authors: fd.get('authors'),
-          isbn13: fd.get('isbn13'),
-          isbn10: fd.get('isbn10'),
-          publisher: fd.get('publisher'),
-          publicationYear: fd.get('publicationYear'),
-          categoryId: fd.get('categoryId'),
-          subcategory: fd.get('subcategory'),
-          description: fd.get('description'),
-          coverImageId: uploadedImageId,
-          aiConfidence: data.confidence ?? book?.aiConfidence ?? null,
-          needsReview: false
-        };
 
         try {
+          // Only write cover image to IndexedDB when the user actually clicks Save
+          if (pendingCompressedCover) {
+            const savedImg = await saveCompressedBookImage(pendingCompressedCover, book?.id || null);
+            uploadedImageId = savedImg.id;
+            pendingCompressedCover = null;
+          }
+
+          const bookPayload = {
+            title: fd.get('title'),
+            subtitle: fd.get('subtitle'),
+            authors: fd.get('authors'),
+            isbn13: fd.get('isbn13'),
+            isbn10: fd.get('isbn10'),
+            publisher: fd.get('publisher'),
+            publicationYear: fd.get('publicationYear'),
+            categoryId: fd.get('categoryId'),
+            subcategory: fd.get('subcategory'),
+            description: fd.get('description'),
+            coverImageId: uploadedImageId,
+            aiConfidence: data.confidence ?? book?.aiConfidence ?? null,
+            needsReview: false
+          };
+
           if (book) {
             await updateBook(book.id, bookPayload);
             if (uploadedImageId) await linkImageToBook(uploadedImageId, book.id);
@@ -1618,8 +1634,9 @@ async function renderWorkshop(main) {
         <h3>💾 ${esc(t('workshop.storageSection'))}</h3>
         <div style="font-size:0.9rem;">${usageMb} MB / ${quotaMb} MB ${storage.persisted ? '· <span class="chip chip-olive">Persistent</span>' : ''}</div>
         <div class="notice-box">${esc(t('workshop.storageWarning'))}</div>
-        <div>
+        <div class="row-wrap">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-req-persist">${esc(t('workshop.requestPersist'))}</button>
+          <button type="button" class="btn btn-brass btn-sm" id="btn-clean-orphans">🧹 ${getLang() === 'zh-HK' ? '清理孤兒圖片與快取' : 'Clean Orphan Images & Cache'}</button>
         </div>
       </div>
 
@@ -1769,6 +1786,17 @@ async function renderWorkshop(main) {
     renderWorkshop(main);
   });
 
+  main.querySelector('#btn-clean-orphans')?.addEventListener('click', async () => {
+    const { removedImages, removedCaches } = await cleanupOrphanImagesAndCaches();
+    await getStorageEstimate();
+    const msg =
+      getLang() === 'zh-HK'
+        ? `已清理 ${removedImages} 張孤兒圖片及 ${removedCaches} 個舊快取`
+        : `Cleaned ${removedImages} orphan image(s) and ${removedCaches} stale cache(s)`;
+    showToast(msg, 'success');
+    renderWorkshop(main);
+  });
+
   const savePrefs = async () => {
     const animationsEnabled = main.querySelector('#pref-anim').checked;
     const reducedMotion = main.querySelector('#pref-reduced').checked;
@@ -1861,14 +1889,14 @@ function openAiCaptureModal(useCamera = false) {
       const runBtn = body.querySelector('#btn-run-ai');
 
       body.querySelector('#btn-ai-manual')?.addEventListener('click', () => {
-        openBookFormModal({ prefill: stagedImage ? { coverImageId: stagedImage.id } : {} });
+        openBookFormModal({ prefill: stagedImage ? { pendingCompressedCover: stagedImage } : {} });
       });
 
       fileInput?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
-          stagedImage = await saveBookImage(file, null);
+          stagedImage = await compressCoverImage(file);
           const url = stagedImage.dataUrl;
           previewBox.innerHTML = `
             <img src="${url}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
@@ -1893,7 +1921,7 @@ function openAiCaptureModal(useCamera = false) {
           openBookFormModal({
             prefill: {
               ...result,
-              coverImageId: stagedImage.id
+              pendingCompressedCover: stagedImage
             }
           });
         } catch (err) {
@@ -1969,14 +1997,13 @@ function openBarcodeModal() {
           const found = matches[0] || null;
           if (found) {
             foundAny = true;
-            let coverImageId = null;
+            let pendingCompressedCover = null;
             if (found.coverUrl) {
               try {
                 const imgRes = await fetch(found.coverUrl);
                 if (imgRes.ok) {
                   const blob = await imgRes.blob();
-                  const saved = await saveBookImage(blob, null);
-                  coverImageId = saved.id;
+                  pendingCompressedCover = await compressCoverImage(blob);
                 }
               } catch {
                 // Smooth fallback: keep blank cover if CORS blocks download
@@ -1987,7 +2014,7 @@ function openBarcodeModal() {
               ...prefill,
               ...found,
               categoryId,
-              coverImageId
+              pendingCompressedCover
             };
           }
         }
