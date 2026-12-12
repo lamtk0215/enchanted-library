@@ -96,31 +96,63 @@ async function run() {
 
   assert.throws(() => parseGeminiJsonResponse('not json'), /Failed to parse JSON/);
 
+  // Verify legacy model auto-migration
+  localStorage.setItem('enchanted_library_gemini_model_local', 'gemini-2.5-flash');
+  const { getSetting } = await import('../js/settings.js');
+  assert.equal(await getSetting('geminiModel'), 'gemini-flash-latest');
+  assert.equal(localStorage.getItem('enchanted_library_gemini_model_local'), 'gemini-flash-latest');
+
   setGeminiApiKey('TEST_KEY_LOCAL_ONLY');
   await assert.rejects(
     () =>
       recognizeBookCover(new Blob(['fake'], { type: 'image/jpeg' }), {
-        fetchImpl: async () => ({ status: 401, ok: false })
+        fetchImpl: async () => ({ status: 401, ok: false }),
+        retryDelaysMs: [1, 1, 1]
       }),
     (err) => err.code === 'INVALID_KEY'
   );
+  let retryCount = 0;
   await assert.rejects(
     () =>
       recognizeBookCover(new Blob(['fake'], { type: 'image/jpeg' }), {
-        fetchImpl: async () => ({ status: 429, ok: false })
+        fetchImpl: async () => ({ status: 429, ok: false }),
+        onRetry: () => { retryCount++; },
+        retryDelaysMs: [1, 1, 1]
       }),
     (err) => err.code === 'RATE_LIMIT'
   );
+  assert.equal(retryCount, 3, 'Should retry 3 times on 429 before failing');
+
+  // Verify 503 auto-retry recovers on attempt 2
+  let calls503 = 0;
+  const recovered = await recognizeBookCover(new Blob(['fake'], { type: 'image/jpeg' }), {
+    fetchImpl: async () => {
+      calls503++;
+      if (calls503 === 1) return { status: 503, ok: false };
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          candidates: [{ content: { parts: [{ text: '{"title":"Recovered Book","confidence":0.95,"categoryCode":"800"}' }] } }]
+        })
+      };
+    },
+    retryDelaysMs: [1, 1, 1]
+  });
+  assert.equal(calls503, 2);
+  assert.equal(recovered.title, 'Recovered Book');
+
   await assert.rejects(
     () =>
       recognizeBookCover(new Blob(['fake'], { type: 'image/jpeg' }), {
         fetchImpl: async () => {
           throw new Error('ECONNREFUSED');
-        }
+        },
+        retryDelaysMs: [1, 1, 1]
       }),
     (err) => err.code === 'NETWORK_ERROR'
   );
-  console.log('✓ Gemini AI JSON parsing, low-confidence flag, and error handling passed');
+  console.log('✓ Gemini AI JSON parsing, legacy model migration, 503/429 auto-retry, and error handling passed');
 
   // 6. Encrypted .elib Backup, Wrong Password Rejection, API Key Exclusion, Rollback
   const payload = await gatherBackupPayload();

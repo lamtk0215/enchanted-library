@@ -8,6 +8,13 @@ const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 export const DEFAULT_GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
+const LEGACY_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash']);
+
+function migrateLegacyModel(val) {
+  const clean = String(val || '').trim();
+  if (!clean || LEGACY_GEMINI_MODELS.has(clean)) return DEFAULT_GEMINI_MODEL;
+  return clean;
+}
 
 export const DEFAULT_SETTINGS = {
   geminiModel: DEFAULT_GEMINI_MODEL,
@@ -21,9 +28,26 @@ export const DEFAULT_SETTINGS = {
 };
 
 export async function getSetting(key) {
-  if (key === 'geminiModel' && typeof localStorage !== 'undefined') {
-    const localVal = localStorage.getItem(GEMINI_MODEL_STORAGE);
-    if (localVal && localVal.trim()) return localVal.trim();
+  if (key === 'geminiModel') {
+    const localVal = typeof localStorage !== 'undefined' ? localStorage.getItem(GEMINI_MODEL_STORAGE) : null;
+    if (localVal && localVal.trim()) {
+      const migrated = migrateLegacyModel(localVal);
+      if (migrated !== localVal.trim()) {
+        localStorage.setItem(GEMINI_MODEL_STORAGE, migrated);
+        await db.settings.put({ key, value: migrated });
+      }
+      return migrated;
+    }
+    const row = await db.settings.get(key);
+    if (row !== undefined) {
+      const migrated = migrateLegacyModel(row.value);
+      if (migrated !== row.value) {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(GEMINI_MODEL_STORAGE, migrated);
+        await db.settings.put({ key, value: migrated });
+      }
+      return migrated;
+    }
+    return DEFAULT_GEMINI_MODEL;
   }
   if (key === 'geminiEndpoint' && typeof localStorage !== 'undefined') {
     const localVal = localStorage.getItem(GEMINI_ENDPOINT_STORAGE);
@@ -64,6 +88,13 @@ export async function getAllSettings() {
     const localEndpoint = localStorage.getItem(GEMINI_ENDPOINT_STORAGE);
     if (localModel && localModel.trim()) out.geminiModel = localModel.trim();
     if (localEndpoint && localEndpoint.trim()) out.geminiEndpoint = localEndpoint.trim();
+  }
+  // Auto-migrate legacy model values
+  const migratedModel = migrateLegacyModel(out.geminiModel);
+  if (migratedModel !== out.geminiModel) {
+    out.geminiModel = migratedModel;
+    if (typeof localStorage !== 'undefined') localStorage.setItem(GEMINI_MODEL_STORAGE, migratedModel);
+    await db.settings.put({ key: 'geminiModel', value: migratedModel });
   }
   return out;
 }

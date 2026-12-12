@@ -75,11 +75,19 @@ export function parseGeminiJsonResponse(rawText) {
   };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Sends a single explicitly user-submitted compressed image blob to Google Gemini.
+ * Automatically retries up to 3 times on HTTP 503 / 429 with progressive backoff.
  * Never logs API keys or request headers.
  */
-export async function recognizeBookCover(imageBlob, { fetchImpl = fetch } = {}) {
+export async function recognizeBookCover(
+  imageBlob,
+  { fetchImpl = fetch, onRetry = null, retryDelaysMs = [2000, 4000, 6000] } = {}
+) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new GeminiError('OFFLINE', 'Offline — AI recognition unavailable');
   }
@@ -98,37 +106,54 @@ export async function recognizeBookCover(imageBlob, { fetchImpl = fetch } = {}) 
   const mimeType = imageBlob.type || 'image/jpeg';
 
   const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
+  const requestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-goog-api-key': apiKey
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { text: RECOGNITION_PROMPT },
+            {
+              inlineData: {
+                mimeType,
+                data: base64Data
+              }
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json'
+      }
+    })
+  };
 
   let response;
-  try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: RECOGNITION_PROMPT },
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Data
-                }
-              }
-            ]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json'
-        }
-      })
-    });
-  } catch {
-    throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API');
+  const maxRetries = retryDelaysMs.length;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      response = await fetchImpl(url, requestInit);
+    } catch {
+      throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API');
+    }
+
+    if ((response.status === 503 || response.status === 429) && attempt < maxRetries) {
+      const delayMs = retryDelaysMs[attempt];
+      onRetry?.({
+        attempt: attempt + 1,
+        maxRetries,
+        status: response.status,
+        delayMs
+      });
+      await sleep(delayMs);
+      continue;
+    }
+    break;
   }
 
   if (response.status === 401 || response.status === 403) {
@@ -136,6 +161,9 @@ export async function recognizeBookCover(imageBlob, { fetchImpl = fetch } = {}) 
   }
   if (response.status === 429) {
     throw new GeminiError('RATE_LIMIT', 'Gemini API rate limit exceeded');
+  }
+  if (response.status === 503) {
+    throw new GeminiError('SERVER_OVERLOADED', 'Gemini API server temporarily overloaded');
   }
   if (!response.ok) {
     throw new GeminiError('API_ERROR', `Gemini API returned HTTP ${response.status}`);

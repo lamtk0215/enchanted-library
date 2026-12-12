@@ -1591,7 +1591,11 @@ function openAiCaptureModal(useCamera = false) {
         runBtn.disabled = true;
         statusBox.innerHTML = `<div class="notice-box">🦉 ${esc(t('ai.recognizing'))}</div>`;
         try {
-          const result = await recognizeBookCover(stagedImage.blob);
+          const result = await recognizeBookCover(stagedImage.blob, {
+            onRetry: ({ attempt, maxRetries }) => {
+              statusBox.innerHTML = `<div class="notice-box">⏳ ${esc(t('ai.retrying', { attempt, max: maxRetries }))}</div>`;
+            }
+          });
           openBookFormModal({
             prefill: {
               ...result,
@@ -1604,6 +1608,7 @@ function openAiCaptureModal(useCamera = false) {
           else if (err.code === 'NO_API_KEY') msg = t('ai.noKeyMsg');
           else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
           else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
+          else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
           else if (err.code === 'NETWORK_ERROR') msg = t('ai.errNetwork');
           else if (err.code === 'INVALID_JSON') msg = t('ai.errJson');
           statusBox.innerHTML = `<div class="notice-box danger">${esc(msg)}</div>`;
