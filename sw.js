@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'enchanted-library-v1.0.1';
+const CACHE_VERSION = 'pocket-library-v1.0.2';
 const APP_SHELL = [
   './',
   './index.html',

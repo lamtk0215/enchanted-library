@@ -349,8 +349,8 @@ export async function triggerBackupDownload({ encrypted = false, password = '' }
 
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = encrypted
-    ? `enchanted-library-backup-${dateTag}.elib`
-    : `enchanted-library-backup-${dateTag}.json`;
+    ? `pocket-library-backup-${dateTag}.elib`
+    : `pocket-library-backup-${dateTag}.json`;
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

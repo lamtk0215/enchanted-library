@@ -1,8 +1,8 @@
-# THE ENCHANTED LIBRARY
+# POCKET LIBRARY
 
 > **“Your Personal World of Knowledge.”**
 
-A private, single-user, offline-first personal magical library Progressive Web App (PWA) designed primarily for **iPhone Safari**, built with pure frontend technologies (HTML5, CSS3, Vanilla JS ES Modules, Dexie.js over IndexedDB, Web Crypto API, and optional Google Gemini Flash AI recognition).
+A private, single-user, offline-first personal library Progressive Web App (PWA) designed primarily for **iPhone Safari**, built with pure frontend technologies (HTML5, CSS3, Vanilla JS ES Modules, Dexie.js over IndexedDB, Web Crypto API, and optional Google Gemini Flash AI recognition).
 
 ---
 

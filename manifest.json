@@ -1,6 +1,6 @@
 {
-  "name": "THE ENCHANTED LIBRARY",
-  "short_name": "Enchanted Lib",
+  "name": "POCKET LIBRARY",
+  "short_name": "Pocket Library",
   "description": "Your Personal World of Knowledge. Private, offline-first personal library PWA.",
   "start_url": "./index.html",
   "scope": "./",

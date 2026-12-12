@@ -1342,7 +1342,7 @@ async function renderWorkshop(main) {
         <h3>🛡️ ${esc(t('workshop.privacySection'))}</h3>
         <p style="font-size:0.86rem;color:var(--text-secondary);">${esc(t('workshop.privacyText'))}</p>
         <div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">
-          THE ENCHANTED LIBRARY · ${esc(t('app.version'))} (${APP_VERSION}) · ${categories.length} categories
+          POCKET LIBRARY · ${esc(t('app.version'))} (${APP_VERSION}) · ${categories.length} categories
         </div>
       </div>
     </section>

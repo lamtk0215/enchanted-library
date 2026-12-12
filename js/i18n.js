@@ -3,7 +3,7 @@ const STORAGE_LANG_KEY = 'enchanted_library_lang';
 const DICTIONARY = {
   'zh-HK': {
     app: {
-      title: 'THE ENCHANTED LIBRARY',
+      title: 'POCKET LIBRARY',
       tagline: '你的個人藏書世界',
       offline: '離線模式',
       waxSeal: '➕ 影相入庫',
@@ -241,12 +241,12 @@ const DICTIONARY = {
   },
   en: {
     app: {
-      title: 'THE ENCHANTED LIBRARY',
+      title: 'POCKET LIBRARY',
       tagline: 'Your Personal World of Knowledge.',
       offline: 'Offline',
       waxSeal: '➕ Add Book',
       version: 'Version 1.0.0',
-      loading: 'Opening The Enchanted Library…',
+      loading: 'Opening Pocket Library…',
       save: 'Save',
       cancel: 'Cancel',
       delete: 'Delete',
