@@ -157,10 +157,9 @@ function attachLazyThumbnails(container) {
    VIEW 1: THE LOBBY
    ========================================================= */
 async function renderLobby(main) {
-  const [stats, recentLogs, achResult] = await Promise.all([
+  const [stats, recentLogs] = await Promise.all([
     computeReadingStats(),
-    getRecentReadingLogs(5),
-    evaluateAchievements()
+    getRecentReadingLogs(5)
   ]);
 
   if (!state.dailyRec) {
