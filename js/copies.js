@@ -92,7 +92,8 @@ export function normalizeCopyInput(data = {}) {
     platform: format === 'digital' ? String(data.platform || 'Apple Books').trim() : '',
     digitalUrl: format === 'digital' ? String(data.digitalUrl || '').trim() : '',
     // Reading reminder (only for unread / reading)
-    reminderTime: status !== 'completed' ? String(data.reminderTime || '').trim() : ''
+    reminderTime: status !== 'completed' ? String(data.reminderTime || '').trim() : '',
+    reminderConfig: status !== 'completed' && data.reminderConfig ? data.reminderConfig : null
   };
 }
 
