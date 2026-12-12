@@ -1314,7 +1314,7 @@ async function openCopyFormModal(bookId, copy = null) {
             </select>
           </div>
         </div>
-        <div class="grid-3">
+        <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.currentPage'))}</label>
             <input class="input" type="number" min="0" name="currentPage" value="${copy?.currentPage ?? 0}" />
@@ -1323,9 +1323,23 @@ async function openCopyFormModal(bookId, copy = null) {
             <label>${esc(t('book.totalPages'))}</label>
             <input class="input" type="number" min="0" name="totalPages" value="${copy?.totalPages ?? 0}" />
           </div>
-          <div class="field">
-            <label>${esc(t('book.rating'))}</label>
-            <input class="input" type="number" min="1" max="5" name="rating" value="${copy?.rating ?? ''}" />
+        </div>
+        <div class="field">
+          <div class="row-between">
+            <label for="copy-rating-slider">${esc(t('book.rating'))}</label>
+            <div class="row-wrap">
+              <span class="chip chip-amber" id="copy-rating-display">${copy?.rating ? `★ ${Number(copy.rating).toFixed(1)} / 5` : (lang === 'zh-HK' ? '未評分' : 'Unrated')}</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-rating" style="min-height:30px;padding:2px 8px;">✕</button>
+            </div>
+          </div>
+          <input class="brass-slider" id="copy-rating-slider" type="range" name="rating" min="0.9" max="5" step="0.1" value="${copy?.rating ?? 0.9}" />
+          <div class="row-between" style="font-size:0.72rem;color:var(--text-muted);">
+            <span>${lang === 'zh-HK' ? '未評分' : 'Unrated'}</span>
+            <span>1.0</span>
+            <span>2.0</span>
+            <span>3.0</span>
+            <span>4.0</span>
+            <span>5.0</span>
           </div>
         </div>
         <div id="copy-physical-fields" class="stack-md" ${copy?.format === 'digital' ? 'hidden' : ''}>
@@ -1370,6 +1384,21 @@ async function openCopyFormModal(bookId, copy = null) {
       const physFields = body.querySelector('#copy-physical-fields');
       const digFields = body.querySelector('#copy-digital-fields');
       const lentFields = body.querySelector('#copy-lent-fields');
+      const ratingSlider = body.querySelector('#copy-rating-slider');
+      const ratingDisplay = body.querySelector('#copy-rating-display');
+
+      const updateRatingLabel = () => {
+        if (!ratingSlider || !ratingDisplay) return;
+        const v = Number(ratingSlider.value);
+        ratingDisplay.textContent = v >= 1 ? `★ ${v.toFixed(1)} / 5` : (lang === 'zh-HK' ? '未評分' : 'Unrated');
+      };
+      ratingSlider?.addEventListener('input', updateRatingLabel);
+      body.querySelector('#btn-clear-rating')?.addEventListener('click', () => {
+        if (ratingSlider) {
+          ratingSlider.value = '0.9';
+          updateRatingLabel();
+        }
+      });
 
       const syncCopyFields = () => {
         const isDig = fmtSel?.value === 'digital';
@@ -1388,12 +1417,13 @@ async function openCopyFormModal(bookId, copy = null) {
         const fd = new FormData(e.target);
         const location = fd.get('location');
         const isBorrowed = fd.get('format') !== 'digital' && location === 'Lent out';
+        const rawRating = Number(fd.get('rating'));
         const payload = {
           format: fd.get('format'),
           status: fd.get('status'),
           currentPage: Number(fd.get('currentPage')) || 0,
           totalPages: Number(fd.get('totalPages')) || 0,
-          rating: fd.get('rating') ? Number(fd.get('rating')) : null,
+          rating: rawRating >= 1 && rawRating <= 5 ? Math.round(rawRating * 10) / 10 : null,
           location,
           platform: fd.get('platform'),
           isBorrowed,

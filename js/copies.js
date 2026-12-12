@@ -71,7 +71,7 @@ export function normalizeCopyInput(data = {}) {
   }
 
   const ratingRaw = Number(data.rating);
-  const rating = ratingRaw >= 1 && ratingRaw <= 5 ? ratingRaw : null;
+  const rating = ratingRaw >= 1 && ratingRaw <= 5 ? Math.round(ratingRaw * 10) / 10 : null;
 
   return {
     format,
