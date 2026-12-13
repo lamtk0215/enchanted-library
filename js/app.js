@@ -8,7 +8,7 @@ import { addNote, deleteNote, getNotesForBook } from './notes.js';
 import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation } from './reading.js';
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
-import { compressCoverImage, saveCompressedBookImage, linkImageToBook, getThumbnailUrl, getFullCoverUrl, clearThumbnailCache, cleanupOrphanImagesAndCaches } from './images.js';
+import { compressCoverImage, rotateCompressedImage90, saveCompressedBookImage, getImageRecord, linkImageToBook, getThumbnailUrl, getFullCoverUrl, clearThumbnailCache, cleanupOrphanImagesAndCaches } from './images.js';
 import { recognizeBookCover, summarizeBookKeyPointsWithAI } from './gemini.js';
 import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcode.js';
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.34';
-const APP_UPDATED_AT = '2026-12-13 11:24';
+const APP_VERSION = '1.0.35';
+const APP_UPDATED_AT = '2026-12-13 11:32';
 
 const state = {
   libraryFormat: 'all',
@@ -1067,9 +1067,14 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
               }
             </div>
             <div class="stack-sm" style="flex:1;">
-              <label class="btn btn-secondary btn-sm" for="book-cover-input" style="cursor:pointer;">
-                📷 ${lang === 'zh-HK' ? '更換／上傳封面圖片' : 'Replace / Upload Cover Image'}
-              </label>
+              <div class="row-wrap">
+                <label class="btn btn-secondary btn-sm" for="book-cover-input" style="cursor:pointer;">
+                  📷 ${lang === 'zh-HK' ? '更換／上傳封面圖片' : 'Replace / Upload Cover Image'}
+                </label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-bf-rotate" ${initialCoverUrl ? '' : 'hidden'}>
+                  🔄 ${lang === 'zh-HK' ? '旋轉 90°' : 'Rotate 90°'}
+                </button>
+              </div>
               <input class="sr-only" type="file" id="book-cover-input" accept="image/*" />
               <span style="font-size:0.75rem;color:var(--text-muted);">${lang === 'zh-HK' ? '自動壓縮至長邊 800px（JPEG 0.7）並存入本機' : 'Auto-compressed (max 800px, JPEG 0.7) & saved locally'}</span>
             </div>
@@ -1504,6 +1509,24 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         });
       });
 
+      const bfRotateBtn = body.querySelector('#btn-bf-rotate');
+      bfRotateBtn?.addEventListener('click', async () => {
+        try {
+          let sourceToRotate = pendingCompressedCover;
+          if (!sourceToRotate && uploadedImageId) {
+            sourceToRotate = await getImageRecord(uploadedImageId);
+          }
+          if (!sourceToRotate) return;
+          pendingCompressedCover = await rotateCompressedImage90(sourceToRotate);
+          const previewBox = body.querySelector('#book-form-cover-preview');
+          if (previewBox && pendingCompressedCover.dataUrl) {
+            previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
+          }
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
       body.querySelector('#book-cover-input')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -1513,6 +1536,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           if (previewBox && pendingCompressedCover.dataUrl) {
             previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
           }
+          if (bfRotateBtn) bfRotateBtn.hidden = false;
           showToast(lang === 'zh-HK' ? '封面已壓縮（按儲存後寫入本機）' : 'Cover compressed (will save on submit)', 'success');
         } catch (err) {
           showToast(err.message, 'error');
@@ -2513,16 +2537,32 @@ function openAiCaptureModal(useCamera = false) {
         openBookFormModal({ prefill: stagedImage ? { pendingCompressedCover: stagedImage } : {} });
       });
 
+      const renderAiPreview = () => {
+        if (!stagedImage) return;
+        const lang = getLang();
+        previewBox.innerHTML = `
+          <img src="${stagedImage.dataUrl}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-rotate">🔄 ${lang === 'zh-HK' ? '旋轉 90°' : 'Rotate 90°'}</button>
+          </div>
+          <p style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">${esc(t('ai.previewHint'))}</p>
+        `;
+        previewBox.querySelector('#btn-ai-rotate')?.addEventListener('click', async () => {
+          try {
+            stagedImage = await rotateCompressedImage90(stagedImage);
+            renderAiPreview();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      };
+
       fileInput?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
         try {
           stagedImage = await compressCoverImage(file);
-          const url = stagedImage.dataUrl;
-          previewBox.innerHTML = `
-            <img src="${url}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
-            <p style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">${esc(t('ai.previewHint'))}</p>
-          `;
+          renderAiPreview();
           runBtn.disabled = false;
         } catch (err) {
           showToast(err.message, 'error');

@@ -2,13 +2,37 @@ import { db, generateId, nowISO } from './database.js';
 
 const thumbUrlCache = new Map();
 
-function loadImageFromBlob(blob) {
+async function loadOrientedSource(blob) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => {
+          try {
+            bitmap.close();
+          } catch {
+            // Ignore
+          }
+        }
+      };
+    } catch {
+      // Fall back to Image element
+    }
+  }
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      resolve(img);
+      resolve({
+        source: img,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        close: () => {}
+      });
     };
     img.onerror = (err) => {
       URL.revokeObjectURL(url);
@@ -18,11 +42,11 @@ function loadImageFromBlob(blob) {
   });
 }
 
-async function resizeImage(img, maxLongEdge, quality) {
-  const longEdge = Math.max(img.naturalWidth, img.naturalHeight);
+async function resizeSource(src, maxLongEdge, quality) {
+  const longEdge = Math.max(src.width, src.height);
   const ratio = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1;
-  const width = Math.max(1, Math.round(img.naturalWidth * ratio));
-  const height = Math.max(1, Math.round(img.naturalHeight * ratio));
+  const width = Math.max(1, Math.round(src.width * ratio));
+  const height = Math.max(1, Math.round(src.height * ratio));
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -30,7 +54,7 @@ async function resizeImage(img, maxLongEdge, quality) {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#1B1410';
   ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(img, 0, 0, width, height);
+  ctx.drawImage(src.source, 0, 0, width, height);
 
   const mimeType = 'image/jpeg';
   const dataUrl = canvas.toDataURL(mimeType, quality);
@@ -45,30 +69,73 @@ async function resizeImage(img, maxLongEdge, quality) {
     );
   });
 
+  canvas.width = 0;
+  canvas.height = 0;
   return { blob, dataUrl, width, height, mimeType };
 }
 
 /**
- * Compresses an uploaded/captured image:
+ * Compresses an uploaded/captured image with EXIF orientation normalized:
  * - Cover: max 800px long edge, JPEG quality 0.7 (~80-150KB)
  * - AI upload: max 320px long edge, JPEG quality 0.68 (ultra-fast mobile upload)
  * - Thumbnail: max 160px long edge, JPEG quality 0.68 (smooth 500+ book grid)
  */
 export async function compressCoverImage(fileOrBlob) {
-  const img = await loadImageFromBlob(fileOrBlob);
-  const cover = await resizeImage(img, 800, 0.7);
-  const ai = await resizeImage(img, 320, 0.68);
-  const thumb = await resizeImage(img, 160, 0.68);
-  return {
-    blob: cover.blob,
-    aiBlob: ai.blob,
-    thumbBlob: thumb.blob,
-    dataUrl: cover.dataUrl,
-    thumbDataUrl: thumb.dataUrl,
-    width: cover.width,
-    height: cover.height,
-    mimeType: cover.mimeType
-  };
+  const src = await loadOrientedSource(fileOrBlob);
+  try {
+    const cover = await resizeSource(src, 800, 0.7);
+    const ai = await resizeSource(src, 320, 0.68);
+    const thumb = await resizeSource(src, 160, 0.68);
+    return {
+      blob: cover.blob,
+      aiBlob: ai.blob,
+      thumbBlob: thumb.blob,
+      dataUrl: cover.dataUrl,
+      thumbDataUrl: thumb.dataUrl,
+      width: cover.width,
+      height: cover.height,
+      mimeType: cover.mimeType
+    };
+  } finally {
+    src.close();
+  }
+}
+
+/**
+ * Rotates a cover image 90 degrees clockwise via <canvas> and returns freshly compressed
+ * cover, AI upload, and thumbnail blobs/dataUrls.
+ */
+export async function rotateCompressedImage90(compressedOrBlob) {
+  const inputBlob =
+    compressedOrBlob instanceof Blob
+      ? compressedOrBlob
+      : compressedOrBlob?.blob ||
+        (compressedOrBlob?.dataUrl
+          ? base64ToBlob(compressedOrBlob.dataUrl.split(',')[1], 'image/jpeg')
+          : null);
+  if (!inputBlob) throw new Error('No image to rotate');
+
+  const src = await loadOrientedSource(inputBlob);
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = src.height;
+    canvas.height = src.width;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#1B1410';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(canvas.width, 0);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(src.source, 0, 0);
+
+    const rotatedBlob = await new Promise((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Rotation failed'))), 'image/jpeg', 0.88);
+    });
+    return await compressCoverImage(rotatedBlob);
+  } finally {
+    src.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function saveCompressedBookImage(compressed, bookId = null, type = 'cover') {
