@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.40';
-const APP_UPDATED_AT = '2026-12-13 13:18';
+const APP_VERSION = '1.0.41';
+const APP_UPDATED_AT = '2026-12-13 13:29';
 
 const state = {
   libraryFormat: 'all',
@@ -618,29 +618,31 @@ async function openBookDetailModal(bookId) {
               : copies
                   .map((c) => {
                     const prog = calculateProgress(c.currentPage, c.totalPages);
+                    const effectiveDigitalUrl =
+                      c.digitalUrl || (c.platform === 'Apple Books' ? 'ibooks://' : '');
                     return `
                     <div class="wood-panel" style="padding:12px;">
-                      <div class="row-between">
-                        <div class="row-wrap">
-                          <span class="chip">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
-                          <span class="chip chip-olive">${esc(t(`book.${c.status}`))}</span>
-                          ${c.rating ? `<span class="chip chip-amber">★ ${c.rating}/5</span>` : ''}
+                      <div class="row-between" style="gap:8px;align-items:center;flex-wrap:nowrap;">
+                        <div style="display:flex;flex-direction:row;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;overflow:hidden;">
+                          <span class="chip" style="white-space:nowrap;">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
+                          <span class="chip chip-olive" style="white-space:nowrap;">${esc(t(`book.${c.status}`))}</span>
+                          ${c.rating ? `<span class="chip chip-amber" style="white-space:nowrap;">★ ${c.rating}/5</span>` : ''}
                         </div>
-                        <div class="row-wrap">
+                        <div style="display:flex;flex-direction:row;align-items:center;gap:6px;flex-wrap:nowrap;flex-shrink:0;">
                           ${
                             c.status !== 'completed'
-                              ? `<button type="button" class="btn btn-secondary btn-sm" data-alarm-copy="${esc(c.id)}" title="${getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder'}">🔔${formatReminderBadge(c, getLang())}</button>`
+                              ? `<button type="button" class="btn btn-secondary btn-sm" data-alarm-copy="${esc(c.id)}" style="height:32px;min-height:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;" title="${getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder'}">🔔${formatReminderBadge(c, getLang())}</button>`
                               : ''
                           }
-                          <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}">${esc(t('app.edit'))}</button>
-                          <button type="button" class="btn btn-danger btn-sm" data-del-copy="${esc(c.id)}">✕</button>
+                          <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}" style="height:32px;min-height:32px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;">${esc(t('app.edit'))}</button>
+                          <button type="button" class="btn btn-danger btn-sm" data-del-copy="${esc(c.id)}" style="height:32px;min-height:32px;min-width:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;">✕</button>
                         </div>
                       </div>
                       <div style="font-size:0.84rem;margin:8px 0;color:var(--text-secondary);">
                         ${
                           c.format === 'physical'
                             ? `📍 ${esc(getLocationLabel(c.location, getLang()))}${c.isBorrowed ? ` · 🤝 ${esc(t('book.borrowed'))}: ${esc(c.borrower)}` : ''}`
-                            : `📲 ${esc(getPlatformLabel(c.platform, getLang()))}${c.digitalUrl ? ` · <a href="${esc(c.digitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
+                            : `📲 ${esc(getPlatformLabel(c.platform, getLang()))}${effectiveDigitalUrl ? ` · <a href="${esc(effectiveDigitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
                         }
                       </div>
                       <div class="row-between" style="font-size:0.8rem;margin-bottom:4px;">
@@ -698,19 +700,17 @@ async function openBookDetailModal(bookId) {
 
         <!-- Online Book Synopsis -->
         <div class="wood-panel stack-sm">
-          <div class="row-between">
-            <h4 style="color:var(--brass-bright);">🌐 ${getLang() === 'zh-HK' ? '網上書籍簡介' : 'Online Book Synopsis'}</h4>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-fetch-synopsis">
+          <div class="row-between" style="gap:8px;align-items:center;flex-wrap:nowrap;">
+            <h4 style="color:var(--brass-bright);flex:1;min-width:0;text-align:left;margin:0;">🌐 ${getLang() === 'zh-HK' ? '網上書籍簡介' : 'Online Book Synopsis'}</h4>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-fetch-synopsis" style="white-space:nowrap;flex-shrink:0;">
               🔍 ${getLang() === 'zh-HK' ? '網上搜尋簡介' : 'Search Online'}
             </button>
           </div>
-          <div id="detail-synopsis-box" style="font-size:0.88rem;color:var(--text-secondary);white-space:pre-wrap;">
-            ${
-              book.onlineSynopsis
-                ? esc(book.onlineSynopsis)
-                : `<span style="color:var(--text-muted);">${esc(getLang() === 'zh-HK' ? '尚未搜尋網上簡介，點擊右上按鈕即可查詢。' : 'No online synopsis fetched yet. Tap Search Online above.')}</span>`
-            }
-          </div>
+          <div id="detail-synopsis-box" style="font-size:0.88rem;color:var(--text-secondary);text-align:left;padding-left:0;margin-left:0;">${
+            book.onlineSynopsis
+              ? `<div style="white-space:pre-wrap;text-align:left;padding-left:0;margin:0;">${esc(book.onlineSynopsis)}</div>`
+              : `<p style="color:var(--text-muted);text-align:left;padding-left:0;margin:0;text-indent:0;">${esc(getLang() === 'zh-HK' ? '尚未搜尋網上簡介，點擊右上按鈕即可查詢。' : 'No online synopsis fetched yet. Tap Search Online above.')}</p>`
+          }</div>
         </div>
 
         <!-- AI 5 Key Takeaways (Clearly Labeled as AI Summary) -->
@@ -1902,13 +1902,13 @@ async function openCopyFormModal(bookId, copy = null) {
         <div id="copy-digital-fields" class="stack-md" ${copy?.format !== 'digital' ? 'hidden' : ''}>
           <div class="field">
             <label>${esc(t('book.platform'))}</label>
-            <select class="select" name="platform">
+            <select class="select" name="platform" id="copy-platform-select">
               ${platforms.map((p) => `<option value="${esc(p)}" ${copy?.platform === p ? 'selected' : ''}>${esc(getPlatformLabel(p, lang))}</option>`).join('')}
             </select>
           </div>
           <div class="field">
             <label>${esc(t('book.digitalUrl'))}</label>
-            <input class="input" name="digitalUrl" value="${esc(copy?.digitalUrl || '')}" />
+            <input class="input" name="digitalUrl" id="copy-digital-url" value="${esc(copy?.digitalUrl || '')}" />
           </div>
         </div>
         <div class="row-between">
@@ -1931,6 +1931,8 @@ async function openCopyFormModal(bookId, copy = null) {
 
       const fmtSel = body.querySelector('#copy-format-select');
       const locSel = body.querySelector('#copy-location-select');
+      const platSel = body.querySelector('#copy-platform-select');
+      const digUrlInput = body.querySelector('#copy-digital-url');
       const physFields = body.querySelector('#copy-physical-fields');
       const digFields = body.querySelector('#copy-digital-fields');
       const lentFields = body.querySelector('#copy-lent-fields');
@@ -1955,10 +1957,14 @@ async function openCopyFormModal(bookId, copy = null) {
         if (physFields) physFields.hidden = isDig;
         if (digFields) digFields.hidden = !isDig;
         if (lentFields) lentFields.hidden = isDig || locSel?.value !== 'Lent out';
+        if (isDig && platSel?.value === 'Apple Books' && digUrlInput && !digUrlInput.value.trim()) {
+          digUrlInput.value = 'ibooks://';
+        }
       };
 
       fmtSel?.addEventListener('change', syncCopyFields);
       locSel?.addEventListener('change', syncCopyFields);
+      platSel?.addEventListener('change', syncCopyFields);
       syncCopyFields();
 
       body.querySelector('#btn-cancel-copy')?.addEventListener('click', () => openBookDetailModal(bookId));
