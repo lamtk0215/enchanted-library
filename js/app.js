@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.38';
-const APP_UPDATED_AT = '2026-12-13 12:00';
+const APP_VERSION = '1.0.39';
+const APP_UPDATED_AT = '2026-12-13 12:04';
 
 const state = {
   libraryFormat: 'all',
@@ -2653,8 +2653,8 @@ function openAiCaptureModal(useCamera = false) {
           else if (isTrialBlocked) {
             msg =
               lang === 'zh-HK'
-                ? '🎉 免費試用次數已達上限或目前共用額度繁忙，請前往『齒輪工坊』綁定你的免費個人 Google AI Studio API Key（以 AIzaSy 開頭）以繼續無限次使用。'
-                : '🎉 Free trial limit reached or shared quota is busy. Please go to Workshop to bind your free personal Google AI Studio API Key (starting with AIzaSy) for unlimited use.';
+                ? '🎉 免費試用次數已達上限或目前共用額度繁忙，請前往『齒輪工坊』綁定你的免費個人 Google AI Studio API Key（以 AIzaSy 開頭）以繼續無限次使用。綁定個人 API Key 後，您先前已儲存的 5 本藏書將會完整保留，無需重新輸入（切勿刪除主畫面捷徑或清除瀏覽器資料）。'
+                : '🎉 Free trial limit reached or shared quota is busy. Please go to Workshop to bind your free personal Google AI Studio API Key (starting with AIzaSy) for unlimited use. After binding your personal API Key, your previously saved 5 books will be completely preserved with no need to re-enter them (do not delete the Home Screen shortcut or clear browser data).';
           } else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
           else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
           else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
