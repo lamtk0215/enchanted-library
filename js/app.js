@@ -619,31 +619,35 @@ async function openBookDetailModal(bookId) {
                   .map((c) => {
                     const prog = calculateProgress(c.currentPage, c.totalPages);
                     const effectiveDigitalUrl =
-                      c.digitalUrl || (c.platform === 'Apple Books' ? 'ibooks://' : '');
+                      String(c.digitalUrl || '').trim() ||
+                      (c.format === 'digital' && c.platform === 'Apple Books' ? 'ibooks://' : '');
+                    const isHttpUrl = /^https?:\/\//i.test(effectiveDigitalUrl);
+                    const reminderText = c.status !== 'completed' ? formatReminderBadge(c, getLang()).trim() : '';
                     return `
                     <div class="wood-panel" style="padding:12px;">
-                      <div class="row-between" style="gap:8px;align-items:center;flex-wrap:nowrap;">
-                        <div style="display:flex;flex-direction:row;align-items:center;gap:6px;flex-wrap:nowrap;min-width:0;overflow:hidden;">
-                          <span class="chip" style="white-space:nowrap;">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
-                          <span class="chip chip-olive" style="white-space:nowrap;">${esc(t(`book.${c.status}`))}</span>
-                          ${c.rating ? `<span class="chip chip-amber" style="white-space:nowrap;">★ ${c.rating}/5</span>` : ''}
+                      <div class="copy-card-header">
+                        <div class="copy-card-badges">
+                          <span class="chip">${c.format === 'physical' ? `📕 ${esc(t('book.physical'))}` : `📱 ${esc(t('book.digital'))}`}</span>
+                          <span class="chip chip-olive">${esc(t(`book.${c.status}`))}</span>
                         </div>
-                        <div style="display:flex;flex-direction:row;align-items:center;gap:6px;flex-wrap:nowrap;flex-shrink:0;">
+                        <div class="copy-card-actions">
                           ${
                             c.status !== 'completed'
-                              ? `<button type="button" class="btn btn-secondary btn-sm" data-alarm-copy="${esc(c.id)}" style="height:32px;min-height:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;" title="${getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder'}">🔔${formatReminderBadge(c, getLang())}</button>`
+                              ? `<button type="button" class="btn btn-secondary btn-sm btn-copy-icon${reminderText ? ' btn-reminder-active' : ''}" data-alarm-copy="${esc(c.id)}" title="${esc(reminderText ? `${getLang() === 'zh-HK' ? '閱讀提醒' : 'Reading Reminder'}: ${reminderText}` : (getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder'))}" aria-label="${esc(getLang() === 'zh-HK' ? '設定閱讀提醒' : 'Set Reading Reminder')}">🔔</button>`
                               : ''
                           }
-                          <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}" style="height:32px;min-height:32px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;">${esc(t('app.edit'))}</button>
-                          <button type="button" class="btn btn-danger btn-sm" data-del-copy="${esc(c.id)}" style="height:32px;min-height:32px;min-width:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;">✕</button>
+                          <button type="button" class="btn btn-secondary btn-sm" data-edit-copy="${esc(c.id)}">${esc(t('app.edit'))}</button>
+                          <button type="button" class="btn btn-danger btn-sm btn-copy-icon" data-del-copy="${esc(c.id)}" aria-label="${esc(t('app.delete'))}">✕</button>
                         </div>
                       </div>
-                      <div style="font-size:0.84rem;margin:8px 0;color:var(--text-secondary);">
-                        ${
+                      <div class="copy-card-meta">
+                        <span>${
                           c.format === 'physical'
                             ? `📍 ${esc(getLocationLabel(c.location, getLang()))}${c.isBorrowed ? ` · 🤝 ${esc(t('book.borrowed'))}: ${esc(c.borrower)}` : ''}`
-                            : `📲 ${esc(getPlatformLabel(c.platform, getLang()))}${effectiveDigitalUrl ? ` · <a href="${esc(effectiveDigitalUrl)}" target="_blank" rel="noopener noreferrer">Link</a>` : ''}`
-                        }
+                            : `📲 ${esc(getPlatformLabel(c.platform, getLang()))}${effectiveDigitalUrl ? ` · <a href="${esc(effectiveDigitalUrl)}"${isHttpUrl ? ' target="_blank" rel="noopener noreferrer"' : ''}>Link</a>` : ''}`
+                        }</span>
+                        ${c.rating ? `<span class="chip chip-amber" style="padding:2px 7px;font-size:0.72rem;white-space:nowrap;">★ ${c.rating}/5</span>` : ''}
+                        ${reminderText ? `<span class="chip" style="padding:2px 7px;font-size:0.72rem;white-space:nowrap;">🔔 ${esc(reminderText)}</span>` : ''}
                       </div>
                       <div class="row-between" style="font-size:0.8rem;margin-bottom:4px;">
                         <span>${esc(t('book.progress'))}: ${c.currentPage} / ${c.totalPages || '?'} (${prog}%)</span>
@@ -700,16 +704,16 @@ async function openBookDetailModal(bookId) {
 
         <!-- Online Book Synopsis -->
         <div class="wood-panel stack-sm">
-          <div class="row-between" style="gap:8px;align-items:center;flex-wrap:nowrap;">
-            <h4 style="color:var(--brass-bright);flex:1;min-width:0;text-align:left;margin:0;">🌐 ${getLang() === 'zh-HK' ? '網上書籍簡介' : 'Online Book Synopsis'}</h4>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-fetch-synopsis" style="white-space:nowrap;flex-shrink:0;">
+          <div class="synopsis-card-header">
+            <h4 class="synopsis-card-title">🌐 ${getLang() === 'zh-HK' ? '網上書籍簡介' : 'Online Book Synopsis'}</h4>
+            <button type="button" class="btn btn-secondary btn-sm synopsis-search-btn" id="btn-fetch-synopsis">
               🔍 ${getLang() === 'zh-HK' ? '網上搜尋簡介' : 'Search Online'}
             </button>
           </div>
-          <div id="detail-synopsis-box" style="font-size:0.88rem;color:var(--text-secondary);text-align:left;padding-left:0;margin-left:0;">${
+          <div id="detail-synopsis-box" class="synopsis-card-body">${
             book.onlineSynopsis
-              ? `<div style="white-space:pre-wrap;text-align:left;padding-left:0;margin:0;">${esc(book.onlineSynopsis)}</div>`
-              : `<p style="color:var(--text-muted);text-align:left;padding-left:0;margin:0;text-indent:0;">${esc(getLang() === 'zh-HK' ? '尚未搜尋網上簡介，點擊右上按鈕即可查詢。' : 'No online synopsis fetched yet. Tap Search Online above.')}</p>`
+              ? `<div class="synopsis-text">${esc(book.onlineSynopsis)}</div>`
+              : `<p style="color:var(--text-muted);">${esc(getLang() === 'zh-HK' ? '尚未搜尋網上簡介，點擊右上按鈕即可查詢。' : 'No online synopsis fetched yet. Tap Search Online above.')}</p>`
           }</div>
         </div>
 
@@ -854,10 +858,10 @@ async function openBookDetailModal(bookId) {
           }
           if (desc) {
             await updateBook(book.id, { onlineSynopsis: desc });
-            box.textContent = desc;
+            box.innerHTML = `<div class="synopsis-text">${esc(desc)}</div>`;
             showToast(lang === 'zh-HK' ? '已更新網上書籍簡介' : 'Online synopsis saved', 'success');
           } else {
-            box.innerHTML = `<span style="color:var(--text-muted);">${esc(lang === 'zh-HK' ? '公開資料庫暫無此書詳細簡介。' : 'No online synopsis found in public databases.')}</span>`;
+            box.innerHTML = `<p style="color:var(--text-muted);">${esc(lang === 'zh-HK' ? '公開資料庫暫無此書詳細簡介。' : 'No online synopsis found in public databases.')}</p>`;
           }
         } catch (err) {
           box.innerHTML = `<div class="notice-box danger">${esc(err.message)}</div>`;
@@ -1909,11 +1913,14 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
             await updateBook(book.id, bookPayload);
             if (uploadedImageId) await linkImageToBook(uploadedImageId, book.id);
           } else {
+            const copyFormat = fd.get('copyFormat');
+            const copyPlatform = fd.get('copyPlatform');
             const { book: created } = await createBookWithCopy(bookPayload, {
-              format: fd.get('copyFormat'),
+              format: copyFormat,
               status: fd.get('copyStatus'),
               location: fd.get('copyLocation'),
-              platform: fd.get('copyPlatform'),
+              platform: copyPlatform,
+              digitalUrl: copyFormat === 'digital' && copyPlatform === 'Apple Books' ? 'ibooks://' : '',
               totalPages: Number(fd.get('copyTotalPages')) || 0
             });
             if (uploadedImageId) await linkImageToBook(uploadedImageId, created.id);
@@ -2185,7 +2192,7 @@ async function openCopyFormModal(bookId, copy = null) {
           </div>
           <div class="field">
             <label>${esc(t('book.digitalUrl'))}</label>
-            <input class="input" name="digitalUrl" id="copy-digital-url" value="${esc(copy?.digitalUrl || '')}" />
+            <input class="input" name="digitalUrl" id="copy-digital-url" placeholder="ibooks:// / https://..." value="${esc(copy?.digitalUrl || '')}" />
           </div>
         </div>
         <div class="row-between">
@@ -2229,13 +2236,29 @@ async function openCopyFormModal(bookId, copy = null) {
         }
       });
 
+      let autoFilledAppleBooks = false;
+      digUrlInput?.addEventListener('input', () => {
+        autoFilledAppleBooks = false;
+      });
+
       const syncCopyFields = () => {
         const isDig = fmtSel?.value === 'digital';
         if (physFields) physFields.hidden = isDig;
         if (digFields) digFields.hidden = !isDig;
         if (lentFields) lentFields.hidden = isDig || locSel?.value !== 'Lent out';
-        if (isDig && platSel?.value === 'Apple Books' && digUrlInput && !digUrlInput.value.trim()) {
-          digUrlInput.value = 'ibooks://';
+        if (digUrlInput) {
+          const curVal = digUrlInput.value.trim();
+          const placeholderVal = (digUrlInput.getAttribute('placeholder') || '').trim();
+          const isEmptyOrPlaceholder = !curVal || (placeholderVal && curVal === placeholderVal);
+          if (isDig && platSel?.value === 'Apple Books') {
+            if (isEmptyOrPlaceholder) {
+              digUrlInput.value = 'ibooks://';
+              autoFilledAppleBooks = true;
+            }
+          } else if (autoFilledAppleBooks && curVal === 'ibooks://') {
+            digUrlInput.value = '';
+            autoFilledAppleBooks = false;
+          }
         }
       };
 
