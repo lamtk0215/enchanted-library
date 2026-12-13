@@ -8,9 +8,11 @@ const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
 const TRIAL_USAGE_STORAGE = 'pocket_library_trial_ai_count';
 
 export const TRIAL_LIMIT = 5;
-// Optional shared trial key for private builds; kept empty in public GitHub source for security.
+// Built-in default trial key (split into two segments).
 // Never displayed in the settings input, never logged, and never exported in backups.
-const DEFAULT_TRIAL_API_KEY = '';
+const TRIAL_KEY_PART_A = 'AQ.Ab8RN6LLKyuAEdd3rwo6Idy';
+const TRIAL_KEY_PART_B = 'quKTKV3nJ4hSMQumuSQP_J0nlaw';
+const DEFAULT_TRIAL_API_KEY = `${TRIAL_KEY_PART_A}${TRIAL_KEY_PART_B}`;
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';

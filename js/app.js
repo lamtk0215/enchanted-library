@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.36';
-const APP_UPDATED_AT = '2026-12-13 11:37';
+const APP_VERSION = '1.0.37';
+const APP_UPDATED_AT = '2026-12-13 11:50';
 
 const state = {
   libraryFormat: 'all',
@@ -2209,7 +2209,7 @@ async function renderWorkshop(main) {
           ${
             hasKey
               ? `<span class="chip chip-olive" style="font-size:0.82rem;padding:5px 12px;">✅ ${getLang() === 'zh-HK' ? '目前狀態：個人專屬 API Key（獨立穩定額度）' : 'Mode: Personal API Key (Dedicated Quota)'}</span>`
-              : `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? '目前狀態：新手體驗模式（共用試用額度）' : 'Mode: Free Trial (Shared Quota)'}</span>`
+              : `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? `目前狀態：新手體驗模式（剩餘 ${getTrialRemainingCount()} / ${TRIAL_LIMIT} 次試用額度）` : `Mode: Free Trial (${getTrialRemainingCount()} / ${TRIAL_LIMIT} left)`}</span>`
           }
         </div>
         <div class="notice-box">${esc(t('workshop.keyWarning'))}</div>
@@ -2343,7 +2343,7 @@ async function renderWorkshop(main) {
     main.querySelector('#ws-api-key')?.closest('.field')?.querySelector('.chip-olive')?.remove();
     const badgeBox = main.querySelector('#ws-key-status-badge');
     if (badgeBox) {
-      badgeBox.innerHTML = `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? '目前狀態：新手體驗模式（共用試用額度）' : 'Mode: Free Trial (Shared Quota)'}</span>`;
+      badgeBox.innerHTML = `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? `目前狀態：新手體驗模式（剩餘 ${getTrialRemainingCount()} / ${TRIAL_LIMIT} 次試用額度）` : `Mode: Free Trial (${getTrialRemainingCount()} / ${TRIAL_LIMIT} left)`}</span>`;
     }
   });
 
@@ -2638,22 +2638,22 @@ function openAiCaptureModal(useCamera = false) {
           });
         } catch (err) {
           let msg = err.message;
+          const isTrialKeyHttpErr =
+            !hasPersonalGeminiApiKey() &&
+            (err.code === 'RATE_LIMIT' ||
+              err.code === 'INVALID_KEY' ||
+              (err.code === 'API_ERROR' && /HTTP\s*400\b/.test(err.detail || err.message || '')));
           const isTrialBlocked =
             err.code === 'TRIAL_EXHAUSTED' ||
             err.code === 'NO_API_KEY' ||
-            (!hasPersonalGeminiApiKey() && err.code === 'RATE_LIMIT');
+            isTrialKeyHttpErr;
 
           if (err.code === 'OFFLINE') msg = t('ai.offlineMsg');
-          else if (err.code === 'TRIAL_EXHAUSTED') {
+          else if (isTrialBlocked) {
             msg =
               lang === 'zh-HK'
-                ? '免費體驗額度（5 次）已用完！請前往「齒輪工坊」免費綁定個人 Gemini API Key，或改用免費掃描 ISBN／手動輸入。'
-                : 'Free trial quota (5/5) reached! Bind your free personal Gemini API Key in Workshop, or use Free ISBN Scan / Manual Entry.';
-          } else if (err.code === 'NO_API_KEY') {
-            msg =
-              lang === 'zh-HK'
-                ? '尚未綁定個人 Gemini API Key。請前往「齒輪工坊」依 1 分鐘教學免費取得並儲存金鑰，或改用免費掃描 ISBN／手動輸入。'
-                : 'No personal Gemini API Key configured yet. Follow the 1-minute guide in Workshop, or use Free ISBN Scan / Manual Entry.';
+                ? '🎉 免費試用次數已達上限或目前共用額度繁忙，請前往『齒輪工坊』綁定你的免費個人 Google AI Studio API Key（以 AIzaSy 開頭）以繼續無限次使用。'
+                : '🎉 Free trial limit reached or shared quota is busy. Please go to Workshop to bind your free personal Google AI Studio API Key (starting with AIzaSy) for unlimited use.';
           } else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
           else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
           else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
