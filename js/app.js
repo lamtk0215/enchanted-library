@@ -33,7 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.27';
+const APP_UPDATED_AT = '2026-12-13 10:43';
 
 const state = {
   libraryFormat: 'all',
@@ -2250,7 +2251,7 @@ async function renderWorkshop(main) {
         <h3>🛡️ ${esc(t('workshop.privacySection'))}</h3>
         <p style="font-size:0.86rem;color:var(--text-secondary);">${esc(t('workshop.privacyText'))}</p>
         <div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">
-          POCKET LIBRARY · ${esc(t('app.version'))} (${APP_VERSION}) · ${categories.length} categories
+          POCKET LIBRARY · v${APP_VERSION} · ${getLang() === 'zh-HK' ? `最後更新：${APP_UPDATED_AT}` : `Updated: ${APP_UPDATED_AT}`} · ${categories.length} categories
         </div>
       </div>
     </section>
@@ -2683,8 +2684,15 @@ async function registerServiceWorker() {
         window.location.reload();
       });
 
-      const reg = await navigator.serviceWorker.register('./sw.js');
-      reg.update().catch(() => {});
+      const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+      const checkUpdate = () => reg.update().catch(() => {});
+      checkUpdate();
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkUpdate();
+        }
+      });
 
       reg.addEventListener('updatefound', () => {
         const worker = reg.installing;
