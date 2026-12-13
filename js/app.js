@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.41';
-const APP_UPDATED_AT = '2026-12-13 13:29';
+const APP_VERSION = '1.0.42';
+const APP_UPDATED_AT = '2026-12-13 13:35';
 
 const state = {
   libraryFormat: 'all',
@@ -122,7 +122,7 @@ function attachLazyThumbnails(container) {
     if (!id || box.dataset.loaded) return;
     box.dataset.loaded = '1';
     try {
-      const url = await getThumbnailUrl(id);
+      const url = /^https?:\/\//i.test(id) ? id : await getThumbnailUrl(id);
       if (!url) return;
       const img = document.createElement('img');
       img.alt = box.dataset.coverAlt || '';
@@ -565,7 +565,7 @@ async function openBookDetailModal(bookId) {
   if (!book) return;
 
   const cat = categories.find((c) => c.id === book.categoryId);
-  const coverUrl = book.coverImageId ? await getFullCoverUrl(book.coverImageId) : null;
+  const coverUrl = (book.coverImageId ? await getFullCoverUrl(book.coverImageId) : null) || book.externalCoverUrl || null;
 
   openModal(
     book.title,
@@ -982,8 +982,92 @@ async function fetchJsonWithTimeout(url, timeoutMs = 3000) {
   }
 }
 
+function stripHtmlTags(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+function mapAppleBooksItem(item) {
+  const rawArt = item?.artworkUrl100 || item?.artworkUrl60 || '';
+  const coverUrl = rawArt
+    ? rawArt.replace(/100x100bb/i, '600x600bb').replace(/^http:\/\//i, 'https://')
+    : '';
+  const yearMatch = String(item?.releaseDate || '').match(/\d{4}/);
+  const categoryHint = (item?.genres || []).find((g) => g && g !== 'Books') || (item?.genres || [])[0] || '';
+  return {
+    title: item?.trackName || '',
+    subtitle: '',
+    authors: item?.artistName ? [item.artistName] : [],
+    isbn13: '',
+    isbn10: '',
+    publisher: '',
+    publicationYear: yearMatch ? Number(yearMatch[0]) : null,
+    description: stripHtmlTags(item?.description || ''),
+    totalPages: 0,
+    categoryHint,
+    subcategory: categoryHint,
+    coverUrl,
+    source: 'Apple Books'
+  };
+}
+
 /**
- * Parallel Public Book API Lookup (Google Books + Open Library) with 3s AbortController timeout.
+ * Parallel Public Book Cover Search (Apple Books Store + Google Books).
+ * Returns up to 5 deduplicated candidates with cover images. Zero Gemini quota used.
+ */
+async function searchBookCoversByTitle(title, author = '') {
+  const query = [String(title || '').trim(), String(author || '').trim()].filter(Boolean).join(' ');
+  if (!query || navigator.onLine === false) return [];
+
+  const appleUrl = `https://itunes.apple.com/search?media=ebook&limit=4&term=${encodeURIComponent(query)}`;
+  const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=4`;
+
+  const [appleRes, gbRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(appleUrl, 3500),
+    fetchJsonWithTimeout(gbUrl, 3500)
+  ]);
+
+  const appleItems =
+    appleRes.status === 'fulfilled' && Array.isArray(appleRes.value?.results)
+      ? appleRes.value.results.map(mapAppleBooksItem).filter((x) => x.coverUrl)
+      : [];
+  const gbItems =
+    gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items)
+      ? gbRes.value.items
+          .map((item) => ({ ...mapGoogleBooksVolume(item), source: 'Google Books' }))
+          .filter((x) => x.coverUrl)
+      : [];
+
+  // Interleave Apple Books (high-res 600x600) and Google Books, deduplicating by URL or title+author
+  const combined = [];
+  const maxLen = Math.max(appleItems.length, gbItems.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (appleItems[i]) combined.push(appleItems[i]);
+    if (gbItems[i]) combined.push(gbItems[i]);
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const item of combined) {
+    const key = `${item.coverUrl.toLowerCase()}|${item.title.toLowerCase().trim()}`;
+    const titleKey = `${item.title.toLowerCase().trim()}|${(item.authors[0] || '').toLowerCase().trim()}`;
+    if (seen.has(key) || (item.title && seen.has(titleKey))) continue;
+    seen.add(key);
+    if (item.title) seen.add(titleKey);
+    deduped.push(item);
+    if (deduped.length >= 5) break;
+  }
+  return deduped;
+}
+
+/**
+ * Parallel Public Book API Lookup (Apple Books Store + Google Books + Open Library) with 3.5s timeout.
  * Strictly verifies exact ISBN match; NEVER calls Gemini API to guess book metadata by ISBN.
  */
 async function lookupPublicBookApis({ isbn = '', query = '' } = {}) {
@@ -994,13 +1078,27 @@ async function lookupPublicBookApis({ isbn = '', query = '' } = {}) {
   }
 
   if (cleanIsbn) {
+    const appleUrl = `https://itunes.apple.com/lookup?isbn=${encodeURIComponent(cleanIsbn)}`;
     const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(cleanIsbn)}&maxResults=5`;
     const olUrl = `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(cleanIsbn)}&format=json&jscmd=data`;
 
-    const [gbRes, olRes] = await Promise.allSettled([
-      fetchJsonWithTimeout(gbUrl, 3000),
-      fetchJsonWithTimeout(olUrl, 3000)
+    const [appleRes, gbRes, olRes] = await Promise.allSettled([
+      fetchJsonWithTimeout(appleUrl, 3500),
+      fetchJsonWithTimeout(gbUrl, 3500),
+      fetchJsonWithTimeout(olUrl, 3500)
     ]);
+
+    let appleMatch = null;
+    if (appleRes.status === 'fulfilled' && Array.isArray(appleRes.value?.results) && appleRes.value.results.length > 0) {
+      const mapped = mapAppleBooksItem(appleRes.value.results[0]);
+      if (mapped.title) {
+        appleMatch = {
+          ...mapped,
+          isbn13: cleanIsbn.length === 13 ? cleanIsbn : '',
+          isbn10: cleanIsbn.length === 10 ? cleanIsbn : ''
+        };
+      }
+    }
 
     let gbMatch = null;
     if (gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items)) {
@@ -1033,38 +1131,54 @@ async function lookupPublicBookApis({ isbn = '', query = '' } = {}) {
       }
     }
 
-    if (gbMatch && olMatch) {
+    if (appleMatch || gbMatch || olMatch) {
+      // Smart Metadata Merging:
+      // - Prioritize Apple Books 600x600 high-res cover (falling back to Google Books, then Open Library)
+      // - Prioritize Google Books pageCount & publisher
+      // - Fill Title, Author, Category, Synopsis from whichever source provides complete data
       return [
         {
-          ...olMatch,
-          ...gbMatch,
-          authors: gbMatch.authors.length ? gbMatch.authors : olMatch.authors,
-          publisher: gbMatch.publisher || olMatch.publisher,
-          publicationYear: gbMatch.publicationYear || olMatch.publicationYear,
-          totalPages: gbMatch.totalPages || olMatch.totalPages,
-          description: gbMatch.description || olMatch.description,
-          coverUrl: gbMatch.coverUrl || olMatch.coverUrl,
-          categoryHint: gbMatch.categoryHint || olMatch.categoryHint,
-          subcategory: gbMatch.subcategory || olMatch.subcategory
+          title: appleMatch?.title || gbMatch?.title || olMatch?.title || '',
+          subtitle: gbMatch?.subtitle || olMatch?.subtitle || '',
+          authors:
+            (appleMatch?.authors?.length && appleMatch.authors) ||
+            (gbMatch?.authors?.length && gbMatch.authors) ||
+            olMatch?.authors ||
+            [],
+          isbn13: gbMatch?.isbn13 || olMatch?.isbn13 || appleMatch?.isbn13 || (cleanIsbn.length === 13 ? cleanIsbn : ''),
+          isbn10: gbMatch?.isbn10 || olMatch?.isbn10 || appleMatch?.isbn10 || (cleanIsbn.length === 10 ? cleanIsbn : ''),
+          publisher: gbMatch?.publisher || olMatch?.publisher || '',
+          publicationYear: gbMatch?.publicationYear || appleMatch?.publicationYear || olMatch?.publicationYear || null,
+          totalPages: gbMatch?.totalPages || olMatch?.totalPages || 0,
+          description: appleMatch?.description || gbMatch?.description || olMatch?.description || '',
+          categoryHint: appleMatch?.categoryHint || gbMatch?.categoryHint || olMatch?.categoryHint || '',
+          subcategory: appleMatch?.subcategory || gbMatch?.subcategory || olMatch?.subcategory || '',
+          coverUrl: appleMatch?.coverUrl || gbMatch?.coverUrl || olMatch?.coverUrl || ''
         }
       ];
     }
-    if (gbMatch) return [gbMatch];
-    if (olMatch) return [olMatch];
     return [];
   }
 
-  // Keyword search (Title / Author) via Google Books + Open Library in parallel
+  // Keyword search (Title / Author) via Apple Books + Google Books + Open Library in parallel
+  const appleUrl = `https://itunes.apple.com/search?media=ebook&limit=4&term=${encodeURIComponent(cleanQuery)}`;
   const gbUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(cleanQuery)}&maxResults=5`;
   const olUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(cleanQuery)}&limit=5`;
-  const [gbRes, olRes] = await Promise.allSettled([
-    fetchJsonWithTimeout(gbUrl, 3000),
-    fetchJsonWithTimeout(olUrl, 3000)
+  const [appleRes, gbRes, olRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(appleUrl, 3500),
+    fetchJsonWithTimeout(gbUrl, 3500),
+    fetchJsonWithTimeout(olUrl, 3500)
   ]);
 
-  if (gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items) && gbRes.value.items.length > 0) {
-    return gbRes.value.items.map(mapGoogleBooksVolume);
+  const results = [];
+  if (appleRes.status === 'fulfilled' && Array.isArray(appleRes.value?.results)) {
+    results.push(...appleRes.value.results.map(mapAppleBooksItem));
   }
+  if (gbRes.status === 'fulfilled' && Array.isArray(gbRes.value?.items)) {
+    results.push(...gbRes.value.items.map(mapGoogleBooksVolume));
+  }
+  if (results.length > 0) return results.slice(0, 6);
+
   if (olRes.status === 'fulfilled' && Array.isArray(olRes.value?.docs) && olRes.value.docs.length > 0) {
     return olRes.value.docs.map((doc) => ({
       title: doc.title || '',
@@ -1094,7 +1208,12 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
   const data = book || prefill;
   let uploadedImageId = data.coverImageId || null;
   let pendingCompressedCover = data.pendingCompressedCover || null;
-  const initialCoverUrl = pendingCompressedCover?.dataUrl || (uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null);
+  let pendingExternalCoverUrl = data.externalCoverUrl || '';
+  const initialCoverUrl =
+    pendingCompressedCover?.dataUrl ||
+    (uploadedImageId ? await getFullCoverUrl(uploadedImageId) : null) ||
+    pendingExternalCoverUrl ||
+    null;
 
   openModal(
     book ? t('library.editBook') : t('addMenu.manualEntry'),
@@ -1135,10 +1254,19 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
               <span style="font-size:0.75rem;color:var(--text-muted);">${lang === 'zh-HK' ? '自動壓縮至長邊 800px（JPEG 0.7）並存入本機' : 'Auto-compressed (max 800px, JPEG 0.7) & saved locally'}</span>
             </div>
           </div>
+          <div id="bf-cover-candidates-wrap" hidden style="margin-top:8px;">
+            <div id="bf-cover-candidates-label" style="font-size:0.74rem;color:var(--text-muted);margin-bottom:4px;"></div>
+            <div id="bf-cover-candidates" style="display:flex;flex-direction:row;gap:8px;overflow-x:auto;padding:4px 2px;-webkit-overflow-scrolling:touch;"></div>
+          </div>
         </div>
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
-          <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '請輸入完整書名...' : 'Enter full book title...')}" required />
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '請輸入完整書名...' : 'Enter full book title...')}" style="flex:1;min-width:0;" required />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-find-cover" style="white-space:nowrap;flex-shrink:0;min-height:42px;">
+              🖼️ ${lang === 'zh-HK' ? '搜尋封面' : 'Find Cover'}
+            </button>
+          </div>
           <div style="font-size:0.75rem;color:var(--text-muted);line-height:1.4;margin-top:4px;">${lang === 'zh-HK' ? '💡 小貼士：點選輸入框後，可按鍵盤右下角 🎙️ 進行語音輸入' : '💡 Tip: Tap the input box and press 🎙️ on your keyboard for voice dictation'}</div>
           <div id="bf-title-suggestions"></div>
           <div class="row-wrap" style="margin-top:4px;">
@@ -1566,6 +1694,151 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         });
       });
 
+      const coverCandWrap = body.querySelector('#bf-cover-candidates-wrap');
+      const coverCandLabel = body.querySelector('#bf-cover-candidates-label');
+      const coverCandRow = body.querySelector('#bf-cover-candidates');
+      const findCoverBtn = body.querySelector('#btn-find-cover');
+      const titleInputEl = body.querySelector('#bf-title');
+
+      const runCoverSearch = async ({ isAuto = false } = {}) => {
+        const titleVal = (titleInputEl?.value || '').trim();
+        const authorVal = (body.querySelector('#bf-authors')?.value || '').trim();
+        if (!titleVal) {
+          if (!isAuto) showToast(lang === 'zh-HK' ? '請先輸入書名' : 'Enter a book title first', 'info');
+          return;
+        }
+        if (navigator.onLine === false) {
+          if (!isAuto) showToast(t('ai.offlineMsg'), 'error');
+          return;
+        }
+        if (findCoverBtn) findCoverBtn.disabled = true;
+        if (coverCandWrap) coverCandWrap.hidden = false;
+        if (coverCandLabel) {
+          coverCandLabel.textContent =
+            lang === 'zh-HK'
+              ? '正在同時搜尋 Apple Books 與 Google Books 封面…'
+              : 'Searching Apple Books & Google Books for covers…';
+        }
+        if (coverCandRow) coverCandRow.innerHTML = '';
+
+        try {
+          const candidates = await searchBookCoversByTitle(titleVal, authorVal);
+          if (!candidates.length) {
+            if (isAuto) {
+              if (coverCandWrap) coverCandWrap.hidden = true;
+            } else if (coverCandLabel) {
+              coverCandLabel.textContent =
+                lang === 'zh-HK' ? '未找到相關封面，請嘗試更精確的書名或手動上傳。' : 'No matching covers found. Try a more specific title or upload manually.';
+            }
+            return;
+          }
+          if (coverCandLabel) {
+            coverCandLabel.textContent =
+              lang === 'zh-HK'
+                ? `點擊選擇封面（共 ${candidates.length} 個候選，來自 Apple Books / Google Books）：`
+                : `Tap a cover to select (${candidates.length} found from Apple Books / Google Books):`;
+          }
+          if (coverCandRow) {
+            coverCandRow.innerHTML = candidates
+              .map(
+                (c, idx) => `
+              <button type="button" data-cover-cand-idx="${idx}" title="${esc(`${c.title} (${c.source})`)}"
+                style="flex:0 0 auto;width:64px;padding:3px;border-radius:8px;border:1px solid var(--border-brass);background:rgba(27,20,16,0.7);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;">
+                <img src="${esc(c.coverUrl)}" alt="${esc(c.title)}" style="width:56px;height:82px;object-fit:cover;border-radius:5px;display:block;" />
+                <span style="font-size:0.62rem;color:var(--text-muted);max-width:58px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.source === 'Apple Books' ? 'Apple' : 'Google')}</span>
+              </button>`
+              )
+              .join('');
+
+            coverCandRow.querySelectorAll('[data-cover-cand-idx]').forEach((btn) => {
+              btn.addEventListener('click', async () => {
+                const cand = candidates[Number(btn.dataset.coverCandIdx)];
+                if (!cand) return;
+                const previewBox = body.querySelector('#book-form-cover-preview');
+                // Try fetching and compressing into IndexedDB (~100-200KB); fallback to direct HTTPS URL if CORS blocks
+                let compressedOk = false;
+                try {
+                  const imgRes = await fetch(cand.coverUrl);
+                  if (imgRes.ok) {
+                    const blob = await imgRes.blob();
+                    pendingCompressedCover = await compressCoverImage(blob);
+                    pendingExternalCoverUrl = '';
+                    compressedOk = true;
+                    if (previewBox && pendingCompressedCover.dataUrl) {
+                      previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
+                    }
+                    if (bfRotateBtn) bfRotateBtn.hidden = false;
+                  }
+                } catch {
+                  // CORS blocked fetch/canvas — fallback to direct HTTPS URL
+                }
+                if (!compressedOk) {
+                  pendingCompressedCover = null;
+                  uploadedImageId = null;
+                  pendingExternalCoverUrl = cand.coverUrl;
+                  if (previewBox) {
+                    previewBox.innerHTML = `<img src="${esc(cand.coverUrl)}" alt="Cover preview" />`;
+                  }
+                }
+
+                // Fill any currently empty metadata fields from the matched candidate
+                const authorsEl = body.querySelector('#bf-authors');
+                if (authorsEl && !authorsEl.value.trim() && cand.authors?.length) {
+                  authorsEl.value = cand.authors.join(', ');
+                }
+                const pubEl = body.querySelector('#bf-publisher');
+                if (pubEl && !pubEl.value.trim() && cand.publisher) {
+                  pubEl.value = cand.publisher;
+                }
+                const pagesEl = body.querySelector('#bf-totalPages');
+                if (pagesEl && (!pagesEl.value.trim() || pagesEl.value.trim() === '0') && cand.totalPages) {
+                  pagesEl.value = cand.totalPages;
+                }
+                const descEl = body.querySelector('#bf-description');
+                if (descEl && !descEl.value.trim() && cand.description) {
+                  descEl.value = cand.description;
+                }
+                const catSel = body.querySelector('#bf-categoryId');
+                if (catSel && cand.categoryHint) {
+                  const catId = await findCategoryByCodeOrName(cand.categoryHint);
+                  if (catId && (!catSel.value || catSel.value === 'cat_unclassified')) {
+                    catSel.value = catId;
+                  }
+                }
+                const subEl = body.querySelector('#bf-subcategory');
+                if (subEl && !subEl.value.trim() && cand.subcategory) {
+                  subEl.value = cand.subcategory;
+                }
+
+                showToast(
+                  lang === 'zh-HK'
+                    ? `已套用 ${cand.source} 封面${compressedOk ? '並壓縮' : ''}`
+                    : `Applied ${cand.source} cover${compressedOk ? ' (compressed)' : ''}`,
+                  'success'
+                );
+              });
+            });
+          }
+        } finally {
+          if (findCoverBtn) findCoverBtn.disabled = false;
+        }
+      };
+
+      findCoverBtn?.addEventListener('click', () => runCoverSearch({ isAuto: false }));
+
+      let coverDebounceTimer = null;
+      titleInputEl?.addEventListener('input', () => {
+        clearTimeout(coverDebounceTimer);
+        if (pendingCompressedCover || uploadedImageId || pendingExternalCoverUrl) return;
+        const val = titleInputEl.value.trim();
+        if (val.length < 2) return;
+        coverDebounceTimer = setTimeout(() => {
+          if (!pendingCompressedCover && !uploadedImageId && !pendingExternalCoverUrl) {
+            runCoverSearch({ isAuto: true });
+          }
+        }, 800);
+      });
+
       const bfRotateBtn = body.querySelector('#btn-bf-rotate');
       bfRotateBtn?.addEventListener('click', async () => {
         try {
@@ -1575,6 +1848,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           }
           if (!sourceToRotate) return;
           pendingCompressedCover = await rotateCompressedImage90(sourceToRotate);
+          pendingExternalCoverUrl = '';
           const previewBox = body.querySelector('#book-form-cover-preview');
           if (previewBox && pendingCompressedCover.dataUrl) {
             previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
@@ -1589,6 +1863,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         if (!file) return;
         try {
           pendingCompressedCover = await compressCoverImage(file);
+          pendingExternalCoverUrl = '';
           const previewBox = body.querySelector('#book-form-cover-preview');
           if (previewBox && pendingCompressedCover.dataUrl) {
             previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
@@ -1610,6 +1885,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
             const savedImg = await saveCompressedBookImage(pendingCompressedCover, book?.id || null);
             uploadedImageId = savedImg.id;
             pendingCompressedCover = null;
+            pendingExternalCoverUrl = '';
           }
 
           const bookPayload = {
@@ -1624,6 +1900,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
             subcategory: fd.get('subcategory'),
             description: fd.get('description'),
             coverImageId: uploadedImageId,
+            externalCoverUrl: pendingExternalCoverUrl || (uploadedImageId ? '' : book?.externalCoverUrl || ''),
             aiConfidence: data.confidence ?? book?.aiConfidence ?? null,
             needsReview: false
           };
