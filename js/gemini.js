@@ -2,23 +2,8 @@ import { getGeminiApiKey, getSetting } from './settings.js';
 import { blobToBase64 } from './images.js';
 import { findCategoryByCodeOrName } from './categories.js';
 
-const RECOGNITION_PROMPT = `You are a meticulous library cataloger. Inspect this book cover image and extract ONLY information that is clearly visible or reliably identifiable from the cover.
-Do NOT invent missing information. Return null for any field you are uncertain about.
-Choose a main category code from: 000, 100, 200, 300, 400, 500, 600, 700, 800, 900, or UNCLASSIFIED.
-Return ONLY valid JSON matching this exact schema (no markdown fences):
-{
-  "title": string | null,
-  "subtitle": string | null,
-  "authors": string[] | null,
-  "isbn10": string | null,
-  "isbn13": string | null,
-  "publisher": string | null,
-  "publicationYear": number | null,
-  "language": string | null,
-  "categoryCode": string | null,
-  "subcategory": string | null,
-  "confidence": number
-}`;
+const RECOGNITION_PROMPT = `Extract visible book cover metadata as raw JSON only (no explanations, no markdown). Use null if uncertain. categoryCode: 000|100|200|300|400|500|600|700|800|900|UNCLASSIFIED.
+{"title":null,"subtitle":null,"authors":null,"isbn10":null,"isbn13":null,"publisher":null,"publicationYear":null,"language":null,"categoryCode":"UNCLASSIFIED","subcategory":null,"confidence":0.8}`;
 
 export class GeminiError extends Error {
   constructor(code, message, detail = '') {
@@ -123,7 +108,7 @@ export async function recognizeBookCover(
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
 
-  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-flash-latest');
+  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-2.5-flash-lite');
   const baseUrl = sanitizeLine(
     (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
   );
@@ -132,7 +117,7 @@ export async function recognizeBookCover(
   const mimeType = imageBlob.type || 'image/jpeg';
 
   const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
-  const requestInit = {
+  const buildRequestInit = (includeThinkingConfig) => ({
     method: 'POST',
     keepalive: false,
     cache: 'no-store',
@@ -154,24 +139,37 @@ export async function recognizeBookCover(
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-        thinkingConfig: {
-          thinkingBudget: 0
-        }
-      }
+      generationConfig: includeThinkingConfig
+        ? {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingBudget: 0 }
+          }
+        : {
+            temperature: 0.1,
+            responseMimeType: 'application/json'
+          }
     })
-  };
+  });
 
   let response;
+  let useThinkingConfig = true;
+  let retriedWithoutThinking = false;
   const maxRetries = retryDelaysMs.length;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      response = await fetchImpl(url, requestInit);
+      response = await fetchImpl(url, buildRequestInit(useThinkingConfig));
     } catch (err) {
       const detail = err?.message ? `${err.name || 'Error'}: ${err.message}` : String(err);
       throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API', detail);
+    }
+
+    // Fallback once without thinkingConfig if an older model rejects it with HTTP 400
+    if (response.status === 400 && useThinkingConfig && !retriedWithoutThinking) {
+      useThinkingConfig = false;
+      retriedWithoutThinking = true;
+      attempt--;
+      continue;
     }
 
     if ((response.status === 503 || response.status === 429) && attempt < maxRetries) {

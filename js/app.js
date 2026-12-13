@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.29';
-const APP_UPDATED_AT = '2026-12-13 10:55';
+const APP_VERSION = '1.0.30';
+const APP_UPDATED_AT = '2026-12-13 11:00';
 
 const state = {
   libraryFormat: 'all',
@@ -2190,7 +2190,16 @@ async function renderWorkshop(main) {
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('workshop.apiModel'))}</label>
-            <input class="input" id="ws-model" value="${esc(settings.geminiModel)}" />
+            <select class="select" id="ws-model">
+              <option value="gemini-2.5-flash-lite" ${settings.geminiModel === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite (${getLang() === 'zh-HK' ? '極速推薦' : 'Fastest'})</option>
+              <option value="gemini-2.5-flash" ${settings.geminiModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash</option>
+              <option value="gemini-flash-latest" ${settings.geminiModel === 'gemini-flash-latest' ? 'selected' : ''}>gemini-flash-latest</option>
+              ${
+                !['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'].includes(settings.geminiModel)
+                  ? `<option value="${esc(settings.geminiModel)}" selected>${esc(settings.geminiModel)}</option>`
+                  : ''
+              }
+            </select>
           </div>
           <div class="field">
             <label>${esc(t('workshop.apiEndpoint'))}</label>

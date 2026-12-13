@@ -6,9 +6,9 @@ const GEMINI_KEY_STORAGE = 'enchanted_library_gemini_key_local';
 const GEMINI_MODEL_STORAGE = 'enchanted_library_gemini_model_local';
 const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
 export const DEFAULT_GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
-const LEGACY_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.0-flash']);
+const LEGACY_GEMINI_MODELS = new Set(['gemini-2.0-flash']);
 
 function migrateLegacyModel(val) {
   const clean = String(val || '').trim();
