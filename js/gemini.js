@@ -108,7 +108,8 @@ export async function recognizeBookCover(
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
 
-  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-2.5-flash-lite');
+  let model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-3.5-flash-lite');
+  const FALLBACK_MODEL = 'gemini-flash-latest';
   const baseUrl = sanitizeLine(
     (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
   );
@@ -116,7 +117,7 @@ export async function recognizeBookCover(
   const base64Data = await blobToBase64(imageBlob);
   const mimeType = imageBlob.type || 'image/jpeg';
 
-  const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
+  const buildUrl = (m) => `${baseUrl.replace(/\/+$/, '')}/${m}:generateContent`;
   const buildRequestInit = (includeThinkingConfig) => ({
     method: 'POST',
     keepalive: false,
@@ -155,13 +156,22 @@ export async function recognizeBookCover(
   let response;
   let useThinkingConfig = true;
   let retriedWithoutThinking = false;
+  let retriedFallbackModel = false;
   const maxRetries = retryDelaysMs.length;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      response = await fetchImpl(url, buildRequestInit(useThinkingConfig));
+      response = await fetchImpl(buildUrl(model), buildRequestInit(useThinkingConfig));
     } catch (err) {
       const detail = err?.message ? `${err.name || 'Error'}: ${err.message}` : String(err);
       throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API', detail);
+    }
+
+    // Automatic fallback to gemini-flash-latest if the selected model returns HTTP 404
+    if (response.status === 404 && model !== FALLBACK_MODEL && !retriedFallbackModel) {
+      model = FALLBACK_MODEL;
+      retriedFallbackModel = true;
+      attempt--;
+      continue;
     }
 
     // Fallback once without thinkingConfig if an older model rejects it with HTTP 400
@@ -234,11 +244,12 @@ export async function summarizeBookKeyPointsWithAI(book, lang = 'zh-HK', { fetch
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
 
-  const model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-flash-latest');
+  let model = sanitizeLine((await getSetting('geminiModel')) || 'gemini-3.5-flash-lite');
+  const FALLBACK_MODEL = 'gemini-flash-latest';
   const baseUrl = sanitizeLine(
     (await getSetting('geminiEndpoint')) || 'https://generativelanguage.googleapis.com/v1beta/models'
   );
-  const url = `${baseUrl.replace(/\/+$/, '')}/${model}:generateContent`;
+  const buildUrl = (m) => `${baseUrl.replace(/\/+$/, '')}/${m}:generateContent`;
 
   const authorsStr = (book.authors || []).join(', ');
   const isbnStr = book.isbn13 || book.isbn10 || '';
@@ -259,25 +270,31 @@ ${isbnStr ? `ISBN: ${isbnStr}` : ''}
 Return ONLY a valid JSON object (no markdown fences):
 {"points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"]}`;
 
+  const reqInit = {
+    method: 'POST',
+    keepalive: false,
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-goog-api-key': apiKey
+    },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      tools: [{ googleSearch: {} }],
+      generationConfig: {
+        temperature: 0.2,
+        thinkingConfig: { thinkingBudget: 0 }
+      }
+    })
+  };
+
   let response;
   try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      keepalive: false,
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        tools: [{ googleSearch: {} }],
-        generationConfig: {
-          temperature: 0.2,
-          thinkingConfig: { thinkingBudget: 0 }
-        }
-      })
-    });
+    response = await fetchImpl(buildUrl(model), reqInit);
+    if (response.status === 404 && model !== FALLBACK_MODEL) {
+      model = FALLBACK_MODEL;
+      response = await fetchImpl(buildUrl(model), reqInit);
+    }
   } catch (err) {
     throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API', err?.message || String(err));
   }

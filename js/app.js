@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.33';
-const APP_UPDATED_AT = '2026-12-13 11:13';
+const APP_VERSION = '1.0.34';
+const APP_UPDATED_AT = '2026-12-13 11:24';
 
 const state = {
   libraryFormat: 'all',
@@ -2191,11 +2191,10 @@ async function renderWorkshop(main) {
           <div class="field">
             <label>${esc(t('workshop.apiModel'))}</label>
             <select class="select" id="ws-model" style="width:100%;min-width:0;max-width:100%;">
-              <option value="gemini-2.5-flash-lite" ${settings.geminiModel === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite (${getLang() === 'zh-HK' ? '極速推薦' : 'Fastest'})</option>
-              <option value="gemini-2.5-flash" ${settings.geminiModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash</option>
+              <option value="gemini-3.5-flash-lite" ${settings.geminiModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (${getLang() === 'zh-HK' ? '極速推薦' : 'Fastest'})</option>
               <option value="gemini-flash-latest" ${settings.geminiModel === 'gemini-flash-latest' ? 'selected' : ''}>gemini-flash-latest</option>
               ${
-                !['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'].includes(settings.geminiModel)
+                !['gemini-3.5-flash-lite', 'gemini-flash-latest'].includes(settings.geminiModel)
                   ? `<option value="${esc(settings.geminiModel)}" selected>${esc(settings.geminiModel)}</option>`
                   : ''
               }
@@ -2297,7 +2296,7 @@ async function renderWorkshop(main) {
   });
 
   main.querySelector('#btn-save-ai-cfg')?.addEventListener('click', async () => {
-    const model = main.querySelector('#ws-model').value.trim() || 'gemini-flash-latest';
+    const model = main.querySelector('#ws-model').value.trim() || 'gemini-3.5-flash-lite';
     const endpoint =
       main.querySelector('#ws-endpoint').value.trim() || 'https://generativelanguage.googleapis.com/v1beta/models';
     await setSetting('geminiModel', model);
