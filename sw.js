@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'pocket-library-v1.0.24';
+const CACHE_VERSION = 'pocket-library-v1.0.25';
 const APP_SHELL = [
   './',
   './index.html',

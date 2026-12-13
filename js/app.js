@@ -226,14 +226,14 @@ async function renderLobby(main) {
         }
       </div>
 
-      <!-- Collection Summary Tiles -->
+      <!-- Collection Summary Tiles (Clickable Deep-Links to My Library) -->
       <div class="grid-3">
-        <div class="stat-tile"><span class="stat-value">${stats.totalBooks}</span><span class="stat-label">${esc(t('lobby.totalBooks'))}</span></div>
-        <div class="stat-tile"><span class="stat-value">${stats.physicalCount}</span><span class="stat-label">${esc(t('lobby.physicalBooks'))}</span></div>
-        <div class="stat-tile"><span class="stat-value">${stats.digitalCount}</span><span class="stat-label">${esc(t('lobby.digitalBooks'))}</span></div>
-        <div class="stat-tile"><span class="stat-value">${stats.readingCount}</span><span class="stat-label">${esc(t('lobby.readingNow'))}</span></div>
-        <div class="stat-tile"><span class="stat-value">${stats.completedCount}</span><span class="stat-label">${esc(t('lobby.completed'))}</span></div>
-        <div class="stat-tile"><span class="stat-value">${stats.unreadCount}</span><span class="stat-label">${esc(t('lobby.unread'))}</span></div>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="all"><span class="stat-value">${stats.totalBooks}</span><span class="stat-label">${esc(t('lobby.totalBooks'))}</span></button>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="physical"><span class="stat-value">${stats.physicalCount}</span><span class="stat-label">${esc(t('lobby.physicalBooks'))}</span></button>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="digital"><span class="stat-value">${stats.digitalCount}</span><span class="stat-label">${esc(t('lobby.digitalBooks'))}</span></button>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="reading"><span class="stat-value">${stats.readingCount}</span><span class="stat-label">${esc(t('lobby.readingNow'))}</span></button>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="completed"><span class="stat-value">${stats.completedCount}</span><span class="stat-label">${esc(t('lobby.completed'))}</span></button>
+        <button type="button" class="stat-tile stat-tile-btn" data-jump-filter="unread"><span class="stat-value">${stats.unreadCount}</span><span class="stat-label">${esc(t('lobby.unread'))}</span></button>
       </div>
 
       <!-- Reading Statistics -->
@@ -301,6 +301,23 @@ async function renderLobby(main) {
   `;
 
   attachLazyThumbnails(main);
+
+  main.querySelectorAll('[data-jump-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const f = btn.dataset.jumpFilter;
+      state.libraryFormat = 'all';
+      state.libraryStatus = 'all';
+      state.libraryCategory = 'all';
+      state.libraryQuery = '';
+      state.libraryShowTrash = false;
+      if (f === 'physical' || f === 'digital') {
+        state.libraryFormat = f;
+      } else if (f === 'reading' || f === 'completed' || f === 'unread') {
+        state.libraryStatus = f;
+      }
+      navigate('library');
+    });
+  });
 
   main.querySelector('#lobby-quick-search')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -394,6 +411,29 @@ async function renderLibrary(main) {
             <option value="rating" ${state.librarySort === 'rating' ? 'selected' : ''}>${esc(t('library.sortRating'))}</option>
           </select>
         </div>
+        ${
+          state.libraryFormat !== 'all' ||
+          state.libraryStatus !== 'all' ||
+          state.libraryCategory !== 'all' ||
+          state.libraryQuery.trim() ||
+          state.libraryShowTrash
+            ? `<div class="row-between" style="padding-top:4px;">
+                <div class="row-wrap">
+                  ${state.libraryFormat !== 'all' ? `<span class="chip">${esc(t(`library.${state.libraryFormat}`))}</span>` : ''}
+                  ${state.libraryStatus !== 'all' ? `<span class="chip chip-olive">${esc(t(`book.${state.libraryStatus}`))}</span>` : ''}
+                  ${
+                    state.libraryCategory !== 'all'
+                      ? `<span class="chip chip-amber">${esc(getCategoryLabel(categories.find((c) => c.id === state.libraryCategory), lang))}</span>`
+                      : ''
+                  }
+                  ${state.libraryShowTrash ? `<span class="chip">${esc(t('library.showTrash'))}</span>` : ''}
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-filters" style="min-height:32px;padding:2px 10px;">
+                  ✕ ${lang === 'zh-HK' ? '清除篩選' : 'Reset'}
+                </button>
+              </div>`
+            : ''
+        }
       </div>
 
       <!-- Results -->
@@ -457,6 +497,15 @@ async function renderLibrary(main) {
       state.libraryFormat = btn.dataset.format;
       renderLibrary(main);
     });
+  });
+
+  main.querySelector('#btn-reset-filters')?.addEventListener('click', () => {
+    state.libraryFormat = 'all';
+    state.libraryStatus = 'all';
+    state.libraryCategory = 'all';
+    state.libraryQuery = '';
+    state.libraryShowTrash = false;
+    renderLibrary(main);
   });
 
   main.querySelector('#btn-toggle-view')?.addEventListener('click', () => {
