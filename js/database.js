@@ -81,3 +81,108 @@ export async function clearAllLibraryData() {
     }
   );
 }
+
+/**
+ * Non-destructive startup migration:
+ * If the current EnchantedLibraryDB has 0 books, scans any other IndexedDB databases
+ * on this origin (via indexedDB.databases()) and localStorage backup keys, and imports
+ * any discovered books without deleting the source data.
+ */
+export async function migrateLegacyDataIfEmpty() {
+  const currentBookCount = await db.books.count();
+  if (currentBookCount > 0) return 0;
+
+  let recoveredBooks = 0;
+
+  // 1. Scan other IndexedDB databases on the same origin
+  if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+    try {
+      const dbList = await indexedDB.databases();
+      for (const info of dbList) {
+        if (!info?.name || info.name === DB_NAME) continue;
+        try {
+          const legacyDb = new Dexie(info.name);
+          await legacyDb.open();
+          const storeNames = legacyDb.tables.map((t) => t.name);
+          if (storeNames.includes('books')) {
+            const oldBooks = await legacyDb.table('books').toArray();
+            if (oldBooks.length > 0) {
+              await db.books.bulkPut(oldBooks);
+              recoveredBooks += oldBooks.length;
+              const copyStores = ['book_copies', 'book_images', 'reading_logs', 'notes', 'wishlists', 'categories', 'recommendations'];
+              for (const sName of copyStores) {
+                if (storeNames.includes(sName)) {
+                  const rows = await legacyDb.table(sName).toArray();
+                  if (rows.length > 0) await db.table(sName).bulkPut(rows);
+                }
+              }
+            }
+          }
+          legacyDb.close();
+          if (recoveredBooks > 0) return recoveredBooks;
+        } catch {
+          // Skip incompatible or inaccessible databases
+        }
+      }
+    } catch {
+      // Ignore if indexedDB.databases() is restricted
+    }
+  }
+
+  // 2. Scan localStorage keys for any legacy book arrays or JSON backups
+  if (typeof localStorage !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || key.includes('gemini_key')) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw || (!raw.startsWith('[') && !raw.startsWith('{'))) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const candidateBooks = Array.isArray(parsed)
+            ? parsed.filter((x) => x && typeof x === 'object' && x.title)
+            : Array.isArray(parsed?.data?.books)
+            ? parsed.data.books
+            : Array.isArray(parsed?.books)
+            ? parsed.books
+            : [];
+          if (candidateBooks.length > 0) {
+            const ts = nowISO();
+            const normalized = candidateBooks.map((b) => ({
+              id: b.id || generateId(),
+              title: String(b.title || '').trim(),
+              subtitle: String(b.subtitle || '').trim(),
+              authors: Array.isArray(b.authors) ? b.authors : b.author ? [String(b.author)] : [],
+              isbn10: String(b.isbn10 || ''),
+              isbn13: String(b.isbn13 || b.isbn || ''),
+              publisher: String(b.publisher || ''),
+              publicationYear: b.publicationYear || null,
+              language: String(b.language || ''),
+              description: String(b.description || ''),
+              coverImageId: b.coverImageId || null,
+              categoryId: b.categoryId || 'cat-unclassified',
+              subcategory: String(b.subcategory || ''),
+              onlineSynopsis: String(b.onlineSynopsis || ''),
+              aiKeyPoints: Array.isArray(b.aiKeyPoints) ? b.aiKeyPoints : [],
+              deletedAt: null,
+              createdAt: b.createdAt || ts,
+              updatedAt: b.updatedAt || ts
+            }));
+            await db.books.bulkPut(normalized);
+            if (Array.isArray(parsed?.data?.book_copies)) {
+              await db.book_copies.bulkPut(parsed.data.book_copies);
+            }
+            recoveredBooks += normalized.length;
+            return recoveredBooks;
+          }
+        } catch {
+          // Not JSON book data
+        }
+      }
+    } catch {
+      // Ignore localStorage access errors
+    }
+  }
+
+  return recoveredBooks;
+}

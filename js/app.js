@@ -1,4 +1,4 @@
-import { initDatabase, db, todayDateStr, clearAllLibraryData } from './database.js';
+import { initDatabase, db, todayDateStr, clearAllLibraryData, migrateLegacyDataIfEmpty } from './database.js';
 import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
 import { t, getLang, setLang, toggleLang } from './i18n.js';
 import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel, findCategoryByCodeOrName } from './categories.js';
@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.28';
-const APP_UPDATED_AT = '2026-12-13 10:52';
+const APP_VERSION = '1.0.29';
+const APP_UPDATED_AT = '2026-12-13 10:55';
 
 const state = {
   libraryFormat: 'all',
@@ -2727,11 +2727,20 @@ async function registerServiceWorker() {
 
 async function boot() {
   await initDatabase();
+  const recoveredCount = await migrateLegacyDataIfEmpty();
   const settings = await getAllSettings();
   applyMotionPreferences(settings);
   document.documentElement.lang = getLang();
   updateChromeText();
   updateOfflineBanner();
+  if (recoveredCount > 0) {
+    showToast(
+      getLang() === 'zh-HK'
+        ? `已成功恢復 ${recoveredCount} 本舊藏書`
+        : `Successfully recovered ${recoveredCount} book(s) from legacy storage`,
+      'success'
+    );
+  }
 
   window.addEventListener('online', updateOfflineBanner);
   window.addEventListener('offline', updateOfflineBanner);
