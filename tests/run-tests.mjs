@@ -97,10 +97,10 @@ async function run() {
   assert.throws(() => parseGeminiJsonResponse('not json'), /Failed to parse JSON/);
 
   // Verify legacy model auto-migration
-  localStorage.setItem('enchanted_library_gemini_model_local', 'gemini-2.5-flash-lite');
+  localStorage.setItem('pocket_library_gemini_model_local', 'gemini-2.5-flash-lite');
   const { getSetting } = await import('../js/settings.js');
   assert.equal(await getSetting('geminiModel'), 'gemini-3.5-flash-lite');
-  assert.equal(localStorage.getItem('enchanted_library_gemini_model_local'), 'gemini-3.5-flash-lite');
+  assert.equal(localStorage.getItem('pocket_library_gemini_model_local'), 'gemini-3.5-flash-lite');
 
   setGeminiApiKey('TEST_KEY_LOCAL_ONLY');
   await assert.rejects(

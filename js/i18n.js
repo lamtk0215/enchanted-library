@@ -1,4 +1,4 @@
-const STORAGE_LANG_KEY = 'enchanted_library_lang';
+const STORAGE_LANG_KEY = 'pocket_library_lang';
 
 const DICTIONARY = {
   'zh-HK': {

@@ -9,7 +9,7 @@ A private, single-user, offline-first personal library Progressive Web App (PWA)
 ## Architecture & Privacy
 
 - **100% Client-Side**: No backend server, no Supabase/Firebase, no external database, no cloud sync, no login, and no analytics/tracking.
-- **Local IndexedDB (`EnchantedLibraryDB`)**: Managed via vendored `js/vendor/dexie.mjs` across 10 object stores (`books`, `book_copies`, `book_images`, `reading_logs`, `notes`, `wishlists`, `categories`, `settings`, `achievements`, `recommendations`).
+- **Local IndexedDB (`PocketLibraryDB`)**: Managed via vendored `js/vendor/dexie.mjs` across 10 object stores (`books`, `book_copies`, `book_images`, `reading_logs`, `notes`, `wishlists`, `categories`, `settings`, `achievements`, `recommendations`).
 - **Strict Separation of `Book` and `BookCopy`**: One book can hold multiple physical and digital copies with independent reading progress, locations, platforms, and borrowing status. Deleting a single copy never deletes the parent book, notes, or reading logs.
 - **Optional Gemini AI**: Only a single, explicitly user-submitted compressed cover image (~400px width) and recognition prompt are sent to Google Gemini when you tap **Recognize**. Your API key is stored locally in `localStorage`, never hardcoded, never logged, and never exported in backups.
 - **Encrypted `.plib` Backups**: Uses the browser's Web Crypto API (`PBKDF2-SHA256`, 210,000 iterations + `AES-256-GCM` with random 16-byte salt and 12-byte IV), with pre-import snapshots and automatic transactional rollback on failure.

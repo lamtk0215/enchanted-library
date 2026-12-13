@@ -2,9 +2,9 @@ import { db } from './database.js';
 import { DEFAULT_LOCATIONS, DEFAULT_PLATFORMS } from './copies.js';
 
 // Kept strictly in localStorage, never in IndexedDB settings, never exported in backups, never logged.
-const GEMINI_KEY_STORAGE = 'enchanted_library_gemini_key_local';
-const GEMINI_MODEL_STORAGE = 'enchanted_library_gemini_model_local';
-const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
+const GEMINI_KEY_STORAGE = 'pocket_library_gemini_key_local';
+const GEMINI_MODEL_STORAGE = 'pocket_library_gemini_model_local';
+const GEMINI_ENDPOINT_STORAGE = 'pocket_library_gemini_endpoint_local';
 const TRIAL_USAGE_STORAGE = 'pocket_library_trial_ai_count';
 
 export const TRIAL_LIMIT = 5;

@@ -4,7 +4,7 @@ These rules are **mandatory** across all current and future updates, refactors, 
 
 ## 1. Zero Data or Settings Wipe
 - Never clear, reset, or overwrite existing `localStorage` keys (including the user's saved Gemini API key, selected model preference, language preference, or app settings) or IndexedDB stores (`books`, `book_copies`, `book_images`, `reading_logs`, `notes`, `wishlists`, `categories`, `settings`, `achievements`, `recommendations`) during app updates, code refactors, or service worker cache refreshes.
-- Preserve existing `EnchantedLibraryDB` database name, object store names, and `localStorage` key names (`enchanted_library_lang`, `enchanted_library_gemini_key_local`, `enchanted_library_gemini_model_local`, `enchanted_library_gemini_endpoint_local`, `pocket_library_trial_ai_count`).
+- Preserve existing `PocketLibraryDB` database name, object store names, and `localStorage` key names (`pocket_library_lang`, `pocket_library_gemini_key_local`, `pocket_library_gemini_model_local`, `pocket_library_gemini_endpoint_local`, `pocket_library_trial_ai_count`).
 
 ## 2. Cache-Only PWA Updates
 - When updating the Service Worker (`sw.js`) or clearing old caches on version bumps, clear **ONLY** `caches` (Cache Storage).

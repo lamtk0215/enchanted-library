@@ -1,6 +1,6 @@
 import Dexie from './vendor/dexie.mjs';
 
-export const DB_NAME = 'EnchantedLibraryDB';
+export const DB_NAME = 'PocketLibraryDB';
 export const DB_VERSION = 1;
 
 export const db = new Dexie(DB_NAME);
