@@ -5,6 +5,12 @@ import { DEFAULT_LOCATIONS, DEFAULT_PLATFORMS } from './copies.js';
 const GEMINI_KEY_STORAGE = 'enchanted_library_gemini_key_local';
 const GEMINI_MODEL_STORAGE = 'enchanted_library_gemini_model_local';
 const GEMINI_ENDPOINT_STORAGE = 'enchanted_library_gemini_endpoint_local';
+const TRIAL_USAGE_STORAGE = 'pocket_library_trial_ai_count';
+
+export const TRIAL_LIMIT = 5;
+// Optional shared trial key for private builds; kept empty in public GitHub source for security.
+// Never displayed in the settings input, never logged, and never exported in backups.
+const DEFAULT_TRIAL_API_KEY = '';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const DEFAULT_GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -108,6 +114,46 @@ export function getGeminiApiKey() {
   } catch {
     return '';
   }
+}
+
+export function hasPersonalGeminiApiKey() {
+  return Boolean(getGeminiApiKey());
+}
+
+export function getTrialUsageCount() {
+  try {
+    const n = Number(localStorage.getItem(TRIAL_USAGE_STORAGE) || '0');
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getTrialRemainingCount() {
+  return Math.max(0, TRIAL_LIMIT - getTrialUsageCount());
+}
+
+export function incrementTrialUsageCount() {
+  try {
+    const next = getTrialUsageCount() + 1;
+    localStorage.setItem(TRIAL_USAGE_STORAGE, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+export function getEffectiveGeminiApiKey() {
+  const personal = getGeminiApiKey();
+  if (personal) {
+    return { apiKey: personal, isTrial: false, remaining: Infinity };
+  }
+  const remaining = getTrialRemainingCount();
+  return {
+    apiKey: sanitizeSingleLine(DEFAULT_TRIAL_API_KEY),
+    isTrial: true,
+    remaining
+  };
 }
 
 export function setGeminiApiKey(key) {

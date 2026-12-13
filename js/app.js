@@ -14,9 +14,12 @@ import { isValidIsbn, startIsbnScanner, decodeIsbnFromImageFile } from './barcod
 import { createOwlSvgMarkup, playOwlDeliverySequence } from './owl.js';
 import { evaluateAchievements } from './achievements.js';
 import {
+  TRIAL_LIMIT,
   getAllSettings,
   setSetting,
   getGeminiApiKey,
+  hasPersonalGeminiApiKey,
+  getTrialRemainingCount,
   setGeminiApiKey,
   removeGeminiApiKey,
   getAvailableLocations,
@@ -33,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.35';
-const APP_UPDATED_AT = '2026-12-13 11:32';
+const APP_VERSION = '1.0.36';
+const APP_UPDATED_AT = '2026-12-13 11:37';
 
 const state = {
   libraryFormat: 'all',
@@ -2202,6 +2205,13 @@ async function renderWorkshop(main) {
       <!-- Gemini AI Settings -->
       <div class="wood-panel stack-md">
         <h3>✨ ${esc(t('workshop.geminiSection'))}</h3>
+        <div id="ws-key-status-badge">
+          ${
+            hasKey
+              ? `<span class="chip chip-olive" style="font-size:0.82rem;padding:5px 12px;">✅ ${getLang() === 'zh-HK' ? '目前狀態：個人專屬 API Key（獨立穩定額度）' : 'Mode: Personal API Key (Dedicated Quota)'}</span>`
+              : `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? '目前狀態：新手體驗模式（共用試用額度）' : 'Mode: Free Trial (Shared Quota)'}</span>`
+          }
+        </div>
         <div class="notice-box">${esc(t('workshop.keyWarning'))}</div>
         <div class="field">
           <label>${esc(t('workshop.apiKey'))} ${hasKey ? '<span class="chip chip-olive">Configured</span>' : ''}</label>
@@ -2211,6 +2221,16 @@ async function renderWorkshop(main) {
           <button type="button" class="btn btn-brass btn-sm" id="btn-save-key">${esc(t('workshop.saveKey'))}</button>
           <button type="button" class="btn btn-danger btn-sm" id="btn-remove-key">${esc(t('workshop.removeKey'))}</button>
         </div>
+        <details class="parchment-card" style="padding:10px 12px;">
+          <summary style="cursor:pointer;font-weight:700;font-size:0.88rem;color:var(--parchment-ink);">
+            📖 ${getLang() === 'zh-HK' ? '如何 1 分鐘免費取得個人 Gemini API Key？' : 'How to get a free personal Gemini API Key in 1 minute?'}
+          </summary>
+          <ol style="margin:8px 0 0 18px;padding:0;font-size:0.84rem;display:flex;flex-direction:column;gap:6px;color:var(--parchment-ink);">
+            <li>${getLang() === 'zh-HK' ? '前往並登入 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#8B2626;text-decoration:underline;">Google AI Studio</a>（使用一般 Google 帳號免費登入）。' : 'Sign in to <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#8B2626;text-decoration:underline;">Google AI Studio</a> with your Google account.'}</li>
+            <li>${getLang() === 'zh-HK' ? '點擊 <strong>Create API key</strong> 免費建立一組個人專屬金鑰。' : 'Click <strong>Create API key</strong> to generate your free personal key.'}</li>
+            <li>${getLang() === 'zh-HK' ? '複製金鑰並貼回上方「Gemini API 金鑰」輸入框，按「儲存金鑰」即可享有獨立穩定額度。' : 'Copy the key, paste it into the input above, and tap Save Key.'}</li>
+          </ol>
+        </details>
         <div class="stack-sm">
           <div class="field">
             <label>${esc(t('workshop.apiModel'))}</label>
@@ -2311,12 +2331,20 @@ async function renderWorkshop(main) {
     if (keyLabel && !keyLabel.querySelector('.chip-olive')) {
       keyLabel.insertAdjacentHTML('beforeend', ' <span class="chip chip-olive">Configured</span>');
     }
+    const badgeBox = main.querySelector('#ws-key-status-badge');
+    if (badgeBox) {
+      badgeBox.innerHTML = `<span class="chip chip-olive" style="font-size:0.82rem;padding:5px 12px;">✅ ${getLang() === 'zh-HK' ? '目前狀態：個人專屬 API Key（獨立穩定額度）' : 'Mode: Personal API Key (Dedicated Quota)'}</span>`;
+    }
   });
 
   main.querySelector('#btn-remove-key')?.addEventListener('click', () => {
     removeGeminiApiKey();
     showToast(t('workshop.keyRemoved'), 'info');
     main.querySelector('#ws-api-key')?.closest('.field')?.querySelector('.chip-olive')?.remove();
+    const badgeBox = main.querySelector('#ws-key-status-badge');
+    if (badgeBox) {
+      badgeBox.innerHTML = `<span class="chip chip-amber" style="font-size:0.82rem;padding:5px 12px;">✨ ${getLang() === 'zh-HK' ? '目前狀態：新手體驗模式（共用試用額度）' : 'Mode: Free Trial (Shared Quota)'}</span>`;
+    }
   });
 
   main.querySelector('#btn-save-ai-cfg')?.addEventListener('click', async () => {
@@ -2511,18 +2539,32 @@ function openWaxSealMenu() {
 
 function openAiCaptureModal(useCamera = false) {
   let stagedImage = null;
+  const lang = getLang();
+  const isPersonal = hasPersonalGeminiApiKey();
+  const trialRemaining = getTrialRemainingCount();
 
   openModal(
     t('ai.title'),
     `
       <div class="stack-md">
         ${navigator.onLine === false ? `<div class="notice-box danger">${esc(t('ai.offlineMsg'))}</div>` : ''}
-        ${!getGeminiApiKey() ? `<div class="notice-box">${esc(t('ai.noKeyMsg'))}</div>` : ''}
         <input class="input" type="file" id="ai-file-input" accept="image/*" ${useCamera ? 'capture="environment"' : ''} />
         <div id="ai-preview-box" style="text-align:center;"></div>
         <div id="ai-status-box"></div>
+        ${
+          !isPersonal
+            ? `<button type="button" id="btn-ai-goto-workshop" style="font-size:0.8rem;color:var(--brass-bright);text-align:left;padding:6px 10px;border-radius:8px;background:rgba(197,155,39,0.12);border:1px solid var(--border-brass);">
+                ✨ ${esc(
+                  lang === 'zh-HK'
+                    ? `新手免費體驗中（剩餘 ${trialRemaining} / ${TRIAL_LIMIT} 次辨識）｜點此綁定個人免費 Key 解除限制`
+                    : `Free Trial Mode (${trialRemaining} / ${TRIAL_LIMIT} left) | Tap here to bind your free personal Key`
+                )}
+              </button>`
+            : ''
+        }
         <div class="row-wrap">
           <button type="button" class="btn btn-brass" id="btn-run-ai" disabled>${esc(t('ai.recognizeBtn'))}</button>
+          <button type="button" class="btn btn-secondary" id="btn-ai-isbn">🔍 ${lang === 'zh-HK' ? '改用免費掃描 ISBN' : 'Scan ISBN (Free)'}</button>
           <button type="button" class="btn btn-secondary" id="btn-ai-manual">${esc(t('ai.manualFallback'))}</button>
         </div>
       </div>
@@ -2533,17 +2575,26 @@ function openAiCaptureModal(useCamera = false) {
       const statusBox = body.querySelector('#ai-status-box');
       const runBtn = body.querySelector('#btn-run-ai');
 
+      body.querySelector('#btn-ai-goto-workshop')?.addEventListener('click', () => {
+        closeModal();
+        navigate('workshop');
+      });
+
+      body.querySelector('#btn-ai-isbn')?.addEventListener('click', () => {
+        openBarcodeModal();
+      });
+
       body.querySelector('#btn-ai-manual')?.addEventListener('click', () => {
         openBookFormModal({ prefill: stagedImage ? { pendingCompressedCover: stagedImage } : {} });
       });
 
       const renderAiPreview = () => {
         if (!stagedImage) return;
-        const lang = getLang();
+        const curLang = getLang();
         previewBox.innerHTML = `
           <img src="${stagedImage.dataUrl}" alt="Cover preview" style="max-height:220px;border-radius:10px;border:1px solid var(--border-brass);" />
           <div style="margin-top:8px;">
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-rotate">🔄 ${lang === 'zh-HK' ? '旋轉 90°' : 'Rotate 90°'}</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-rotate">🔄 ${curLang === 'zh-HK' ? '旋轉 90°' : 'Rotate 90°'}</button>
           </div>
           <p style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">${esc(t('ai.previewHint'))}</p>
         `;
@@ -2587,18 +2638,42 @@ function openAiCaptureModal(useCamera = false) {
           });
         } catch (err) {
           let msg = err.message;
+          const isTrialBlocked =
+            err.code === 'TRIAL_EXHAUSTED' ||
+            err.code === 'NO_API_KEY' ||
+            (!hasPersonalGeminiApiKey() && err.code === 'RATE_LIMIT');
+
           if (err.code === 'OFFLINE') msg = t('ai.offlineMsg');
-          else if (err.code === 'NO_API_KEY') msg = t('ai.noKeyMsg');
-          else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
+          else if (err.code === 'TRIAL_EXHAUSTED') {
+            msg =
+              lang === 'zh-HK'
+                ? '免費體驗額度（5 次）已用完！請前往「齒輪工坊」免費綁定個人 Gemini API Key，或改用免費掃描 ISBN／手動輸入。'
+                : 'Free trial quota (5/5) reached! Bind your free personal Gemini API Key in Workshop, or use Free ISBN Scan / Manual Entry.';
+          } else if (err.code === 'NO_API_KEY') {
+            msg =
+              lang === 'zh-HK'
+                ? '尚未綁定個人 Gemini API Key。請前往「齒輪工坊」依 1 分鐘教學免費取得並儲存金鑰，或改用免費掃描 ISBN／手動輸入。'
+                : 'No personal Gemini API Key configured yet. Follow the 1-minute guide in Workshop, or use Free ISBN Scan / Manual Entry.';
+          } else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
           else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
           else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
           else if (err.code === 'NETWORK_ERROR') msg = t('ai.errNetwork');
           else if (err.code === 'INVALID_JSON') msg = t('ai.errJson');
-          const detail = err.detail || (err.message && err.message !== msg ? err.message : '');
-          statusBox.innerHTML = `<div class="notice-box danger">
+
+          const detail = !isTrialBlocked && (err.detail || (err.message && err.message !== msg ? err.message : ''));
+          statusBox.innerHTML = `<div class="notice-box ${isTrialBlocked ? '' : 'danger'}">
             <div>${esc(msg)}</div>
             ${detail ? `<div style="margin-top:6px;font-size:0.76rem;opacity:0.85;font-family:var(--font-mono);word-break:break-word;">${esc(detail)}</div>` : ''}
+            ${
+              isTrialBlocked
+                ? `<div style="margin-top:8px;"><button type="button" class="btn btn-brass btn-sm" id="btn-err-goto-workshop">⚙️ ${lang === 'zh-HK' ? '前往齒輪工坊設定個人 Key' : 'Open Workshop Settings'}</button></div>`
+                : ''
+            }
           </div>`;
+          statusBox.querySelector('#btn-err-goto-workshop')?.addEventListener('click', () => {
+            closeModal();
+            navigate('workshop');
+          });
           runBtn.disabled = false;
         }
       });

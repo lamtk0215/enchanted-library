@@ -1,4 +1,4 @@
-import { getGeminiApiKey, getSetting } from './settings.js';
+import { getEffectiveGeminiApiKey, incrementTrialUsageCount, getSetting } from './settings.js';
 import { blobToBase64 } from './images.js';
 import { findCategoryByCodeOrName } from './categories.js';
 
@@ -103,7 +103,11 @@ export async function recognizeBookCover(
     throw new GeminiError('OFFLINE', 'Offline — AI recognition unavailable', 'navigator.onLine === false');
   }
 
-  const apiKey = sanitizeLine(getGeminiApiKey());
+  const auth = getEffectiveGeminiApiKey();
+  if (auth.isTrial && auth.remaining <= 0) {
+    throw new GeminiError('TRIAL_EXHAUSTED', 'Free trial limit reached (5/5)');
+  }
+  const apiKey = sanitizeLine(auth.apiKey);
   if (!apiKey) {
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
@@ -224,6 +228,10 @@ export async function recognizeBookCover(
   const parsed = parseGeminiJsonResponse(text);
   const categoryId = await findCategoryByCodeOrName(parsed.categoryCode);
 
+  if (auth.isTrial) {
+    incrementTrialUsageCount();
+  }
+
   return {
     ...parsed,
     categoryId
@@ -239,7 +247,11 @@ export async function summarizeBookKeyPointsWithAI(book, lang = 'zh-HK', { fetch
     throw new GeminiError('OFFLINE', 'Offline — AI summary unavailable');
   }
 
-  const apiKey = sanitizeLine(getGeminiApiKey());
+  const auth = getEffectiveGeminiApiKey();
+  if (auth.isTrial && auth.remaining <= 0) {
+    throw new GeminiError('TRIAL_EXHAUSTED', 'Free trial limit reached (5/5)');
+  }
+  const apiKey = sanitizeLine(auth.apiKey);
   if (!apiKey) {
     throw new GeminiError('NO_API_KEY', 'Gemini API key is not configured');
   }
