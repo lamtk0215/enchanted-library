@@ -1,4 +1,4 @@
-import { initDatabase, db, todayDateStr } from './database.js';
+import { initDatabase, db, todayDateStr, clearAllLibraryData } from './database.js';
 import { initRouter, navigate, onRouteChange, getRoute } from './router.js';
 import { t, getLang, setLang, toggleLang } from './i18n.js';
 import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustomCategory, getCategoryLabel, findCategoryByCodeOrName } from './categories.js';
@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.27';
-const APP_UPDATED_AT = '2026-12-13 10:43';
+const APP_VERSION = '1.0.28';
+const APP_UPDATED_AT = '2026-12-13 10:52';
 
 const state = {
   libraryFormat: 'all',
@@ -2230,6 +2230,7 @@ async function renderWorkshop(main) {
         <div class="row-wrap">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-req-persist">${esc(t('workshop.requestPersist'))}</button>
           <button type="button" class="btn btn-brass btn-sm" id="btn-clean-orphans">🧹 ${getLang() === 'zh-HK' ? '清理孤兒圖片與快取' : 'Clean Orphan Images & Cache'}</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-wipe-library">🗑️ ${getLang() === 'zh-HK' ? '清空所有藏書資料' : 'Clear All Library Data'}</button>
         </div>
       </div>
 
@@ -2387,6 +2388,22 @@ async function renderWorkshop(main) {
         ? `已清理 ${removedImages} 張孤兒圖片及 ${removedCaches} 個舊快取`
         : `Cleaned ${removedImages} orphan image(s) and ${removedCaches} stale cache(s)`;
     showToast(msg, 'success');
+    renderWorkshop(main);
+  });
+
+  main.querySelector('#btn-wipe-library')?.addEventListener('click', async () => {
+    const lang = getLang();
+    const ok = window.confirm(
+      lang === 'zh-HK'
+        ? '確定要清空所有藏書、副本、封面圖片、閱讀日誌、筆記與心願單並重新開始嗎？（會保留你的 Gemini API 金鑰與介面設定）'
+        : 'Permanently clear all books, copies, cover images, reading logs, notes, and wishlist to start fresh? (Your Gemini API key and settings will be preserved.)'
+    );
+    if (!ok) return;
+    await clearAllLibraryData();
+    clearThumbnailCache();
+    state.dailyRec = null;
+    await getStorageEstimate();
+    showToast(lang === 'zh-HK' ? '已清空所有藏書資料，可以重新開始！' : 'All library records cleared!', 'success');
     renderWorkshop(main);
   });
 

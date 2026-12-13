@@ -60,3 +60,24 @@ export async function initDatabase() {
   }
   return db;
 }
+
+/**
+ * Permanently clears all library data (books, copies, images, reading logs, notes,
+ * wishlists, achievements, recommendations) while preserving categories, settings, and API key.
+ */
+export async function clearAllLibraryData() {
+  await db.transaction(
+    'rw',
+    [db.books, db.book_copies, db.book_images, db.reading_logs, db.notes, db.wishlists, db.achievements, db.recommendations],
+    async () => {
+      await db.books.clear();
+      await db.book_copies.clear();
+      await db.book_images.clear();
+      await db.reading_logs.clear();
+      await db.notes.clear();
+      await db.wishlists.clear();
+      await db.achievements.clear();
+      await db.recommendations.clear();
+    }
+  );
+}
