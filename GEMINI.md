@@ -16,3 +16,8 @@ These rules are **mandatory** across all current and future updates, refactors, 
 
 ## 4. Schema Backward Compatibility
 - When adding new fields to book records, copies, or settings, migrate or default missing fields gracefully without deleting or resetting existing entries.
+
+## 5. Production Versioning Baseline
+- `v1.0.0` is the official production baseline for Pocket Library (`APP_VERSION` in `js/app.js` and `CACHE_VERSION = 'pocket-library-v1.0.0'` in `sw.js`).
+- Future incremental updates should follow clean semantic versioning (`v1.0.1`, `v1.1.0`, etc.) without altering IndexedDB database names, object stores, or `localStorage` keys.
+

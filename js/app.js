@@ -36,7 +36,7 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.42';
+const APP_VERSION = '1.0.0';
 const APP_UPDATED_AT = '2026-12-13 13:35';
 
 const state = {
