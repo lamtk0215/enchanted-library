@@ -36,7 +36,7 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const APP_UPDATED_AT = '2026-12-13 13:35';
 
 const state = {
@@ -2430,6 +2430,7 @@ async function renderWishlist(main) {
                   <div class="muted" style="font-size:0.85rem;margin-top:2px;">${esc(w.authors || '—')} ${w.isbn13 ? `· ISBN ${esc(w.isbn13)}` : ''}</div>
                   <div class="row-wrap" style="margin-top:8px;">
                     <span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.priority'))}: ${esc(t(`wishlist.${w.priority}`))}</span>
+                    ${w.source ? `<span class="chip" style="color:var(--parchment-ink);">🏪 ${esc(w.source)}</span>` : ''}
                     ${w.budget !== null ? `<span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.budget'))}: ${esc(w.currency)} ${w.budget}</span>` : ''}
                     ${w.actualPrice !== null ? `<span class="chip" style="color:var(--parchment-ink);">${esc(t('wishlist.actualPrice'))}: ${esc(w.currency)} ${w.actualPrice}</span>` : ''}
                   </div>
@@ -2468,14 +2469,35 @@ async function renderWishlist(main) {
 }
 
 function openWishlistFormModal() {
+  const lang = getLang();
+  let pendingCompressedCover = null;
+
   openModal(
     t('wishlist.add'),
     `
       <form id="wish-form" class="stack-md">
-        <div class="field"><label>${esc(t('book.title'))} *</label><input class="input" name="title" required /></div>
-        <div class="field"><label>${esc(t('book.authors'))}</label><input class="input" name="authors" /></div>
+        <div class="row-wrap" style="align-items:center;gap:12px;">
+          <div id="wish-cover-preview" class="book-cover-box" style="width:52px;height:76px;border-radius:6px;flex-shrink:0;">
+            <span style="font-size:1.3rem;">📖</span>
+          </div>
+          <div class="stack-sm" style="flex:1;min-width:0;">
+            <input type="file" id="wish-cover-input" accept="image/*" hidden />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-wish-upload-cover">
+              📷 ${esc(lang === 'zh-HK' ? '上傳封面 / ISBN 識別' : 'Upload Cover / Scan ISBN')}
+            </button>
+            <div id="wish-ai-status" style="font-size:0.76rem;color:var(--text-muted);"></div>
+          </div>
+        </div>
+        <div class="field"><label>${esc(t('book.title'))} *</label><input class="input" id="wish-title" name="title" required /></div>
+        <div class="field"><label>${esc(t('book.authors'))}</label><input class="input" id="wish-authors" name="authors" /></div>
         <div class="grid-2">
-          <div class="field"><label>${esc(t('book.isbn13'))}</label><input class="input" name="isbn13" /></div>
+          <div class="field">
+            <label>${esc(t('book.isbn13'))}</label>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <input class="input" id="wish-isbn13" name="isbn13" inputmode="numeric" style="flex:1;" />
+              <button type="button" class="btn-icon" id="btn-wish-isbn-lookup" style="min-width:38px;width:38px;min-height:42px;" title="${esc(lang === 'zh-HK' ? '以 ISBN 查詢書目' : 'Lookup by ISBN')}">🔍</button>
+            </div>
+          </div>
           <div class="field">
             <label>${esc(t('wishlist.priority'))}</label>
             <select class="select" name="priority">
@@ -2484,6 +2506,10 @@ function openWishlistFormModal() {
               <option value="low">${esc(t('wishlist.low'))}</option>
             </select>
           </div>
+        </div>
+        <div class="field">
+          <label>${esc(t('wishlist.source'))}</label>
+          <input class="input" name="source" placeholder="${esc(t('wishlist.sourcePlaceholder'))}" />
         </div>
         <div class="grid-2">
           <div class="field"><label>${esc(t('wishlist.budget'))}</label><input class="input" type="number" step="0.01" name="budget" /></div>
@@ -2497,15 +2523,96 @@ function openWishlistFormModal() {
       </form>
     `,
     (body) => {
+      const titleInput = body.querySelector('#wish-title');
+      const authorsInput = body.querySelector('#wish-authors');
+      const isbnInput = body.querySelector('#wish-isbn13');
+      const statusEl = body.querySelector('#wish-ai-status');
+      const previewBox = body.querySelector('#wish-cover-preview');
+      const coverInput = body.querySelector('#wish-cover-input');
+
+      body.querySelector('#btn-wish-upload-cover')?.addEventListener('click', () => coverInput?.click());
+
+      coverInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          pendingCompressedCover = await compressCoverImage(file);
+          if (previewBox && pendingCompressedCover.dataUrl) {
+            previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" style="width:100%;height:100%;object-fit:cover;" />`;
+          }
+          if (navigator.onLine === false) {
+            if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '已儲存封面（離線狀態，請手動輸入書名）' : 'Cover attached (offline — enter title manually)';
+            return;
+          }
+          if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '✨ 正在識別封面書名與 ISBN…' : '✨ Reading book details from cover…';
+          const aiData = await recognizeBookCover(pendingCompressedCover.blob);
+          if (aiData?.title && !titleInput.value.trim()) titleInput.value = aiData.title;
+          if (Array.isArray(aiData?.authors) && aiData.authors.length && !authorsInput.value.trim()) {
+            authorsInput.value = aiData.authors.join(', ');
+          }
+          const detectedIsbn = aiData?.isbn13 || aiData?.isbn10 || '';
+          if (detectedIsbn && !isbnInput.value.trim()) isbnInput.value = detectedIsbn;
+          if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '✓ 已從封面自動填入資料' : '✓ Auto-filled from cover';
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err?.message || (lang === 'zh-HK' ? '封面識別失敗，請手動輸入' : 'Cover recognition failed — enter manually');
+        }
+      });
+
+      body.querySelector('#btn-wish-isbn-lookup')?.addEventListener('click', async () => {
+        const isbn = (isbnInput?.value || '').trim();
+        if (!isbn) {
+          showToast(lang === 'zh-HK' ? '請先輸入 ISBN-13' : 'Enter an ISBN-13 first', 'info');
+          return;
+        }
+        if (navigator.onLine === false) {
+          showToast(lang === 'zh-HK' ? '離線狀態下無法查詢' : 'Offline — lookup unavailable', 'error');
+          return;
+        }
+        if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '🔍 正在查詢 ISBN…' : '🔍 Looking up ISBN…';
+        try {
+          const matches = await lookupPublicBookApis({ isbn });
+          const found = matches[0];
+          if (!found) {
+            if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '找不到此 ISBN 資料' : 'No book found for this ISBN';
+            return;
+          }
+          if (found.title && !titleInput.value.trim()) titleInput.value = found.title;
+          if (found.authors?.length && !authorsInput.value.trim()) authorsInput.value = found.authors.join(', ');
+          if (found.coverUrl && !pendingCompressedCover) {
+            try {
+              const imgRes = await fetch(found.coverUrl);
+              if (imgRes.ok) {
+                pendingCompressedCover = await compressCoverImage(await imgRes.blob());
+                if (previewBox && pendingCompressedCover.dataUrl) {
+                  previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" style="width:100%;height:100%;object-fit:cover;" />`;
+                }
+              }
+            } catch {
+              // Non-fatal
+            }
+          }
+          if (statusEl) statusEl.textContent = lang === 'zh-HK' ? '✓ 已從 ISBN 自動填入資料' : '✓ Auto-filled from ISBN';
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err?.message || 'Lookup failed';
+        }
+      });
+
       body.querySelector('#btn-cancel-wish')?.addEventListener('click', closeModal);
       body.querySelector('#wish-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
+        let coverImageId = null;
+        if (pendingCompressedCover) {
+          const savedImg = await saveCompressedBookImage(pendingCompressedCover, null);
+          coverImageId = savedImg.id;
+        }
         await addWishlistItem({
           title: fd.get('title'),
           authors: fd.get('authors'),
           isbn13: fd.get('isbn13'),
+          coverImageId,
           priority: fd.get('priority'),
+          source: fd.get('source'),
           budget: fd.get('budget'),
           currency: fd.get('currency'),
           reason: fd.get('reason')

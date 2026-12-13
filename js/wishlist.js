@@ -18,6 +18,7 @@ export async function addWishlistItem(data) {
     actualPrice: data.actualPrice !== '' && data.actualPrice !== null && data.actualPrice !== undefined ? Number(data.actualPrice) : null,
     currency: String(data.currency || 'HKD').trim().toUpperCase(),
     reason: String(data.reason || '').trim(),
+    source: String(data.source || '').trim(),
     purchaseDate: data.purchaseDate || null,
     notes: String(data.notes || '').trim(),
     status: ['wanted', 'purchased', 'paused'].includes(data.status) ? data.status : 'wanted',
