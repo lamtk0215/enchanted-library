@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.32';
-const APP_UPDATED_AT = '2026-12-13 11:09';
+const APP_VERSION = '1.0.33';
+const APP_UPDATED_AT = '2026-12-13 11:13';
 
 const state = {
   libraryFormat: 'all',
@@ -2235,6 +2235,9 @@ async function renderWorkshop(main) {
       <div class="wood-panel stack-sm">
         <h3>💾 ${esc(t('workshop.storageSection'))}</h3>
         <div style="font-size:0.9rem;">${usageMb} MB / ${quotaMb} MB ${storage.persisted ? '· <span class="chip chip-olive">Persistent</span>' : ''}</div>
+        <div style="font-size:0.75rem;color:var(--text-muted);">
+          ${esc(getLang() === 'zh-HK' ? '僅計算藏書文字與封面圖片實際佔用空間（不含離線網頁快取）' : 'Measures actual book records & cover images only (excludes offline app cache).')}
+        </div>
         <div class="notice-box">${esc(t('workshop.storageWarning'))}</div>
         <div class="row-wrap">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-req-persist">${esc(t('workshop.requestPersist'))}</button>

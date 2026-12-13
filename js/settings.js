@@ -138,17 +138,80 @@ export function applyMotionPreferences({ animationsEnabled = true, reducedMotion
   document.body.classList.toggle('reduced-motion', Boolean(reducedMotion));
 }
 
-export async function getStorageEstimate() {
-  if (navigator.storage && typeof navigator.storage.estimate === 'function') {
-    const est = await navigator.storage.estimate();
-    const persisted = typeof navigator.storage.persisted === 'function' ? await navigator.storage.persisted() : false;
-    return {
-      usage: est.usage || 0,
-      quota: est.quota || 0,
-      persisted
-    };
+function estimateBase64Bytes(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') return 0;
+  const idx = dataUrl.indexOf(',');
+  const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+  if (!b64) return 0;
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+function estimateJsonBytes(record) {
+  try {
+    return new Blob([JSON.stringify(record)]).size;
+  } catch {
+    return 0;
   }
-  return { usage: 0, quota: 0, persisted: false };
+}
+
+export async function getStorageEstimate() {
+  let usage = 0;
+
+  try {
+    const [books, copies, images, logs, notes, wishlists, recs] = await Promise.all([
+      db.books.toArray(),
+      db.book_copies.toArray(),
+      db.book_images.toArray(),
+      db.reading_logs.toArray(),
+      db.notes.toArray(),
+      db.wishlists.toArray(),
+      db.recommendations.toArray()
+    ]);
+
+    for (const list of [books, copies, logs, notes, wishlists, recs]) {
+      for (const rec of list) {
+        usage += estimateJsonBytes(rec);
+      }
+    }
+
+    for (const img of images) {
+      if (img.blob && typeof img.blob.size === 'number') {
+        usage += img.blob.size;
+      } else if (img.dataUrl) {
+        usage += estimateBase64Bytes(img.dataUrl);
+      }
+
+      if (img.thumbBlob && typeof img.thumbBlob.size === 'number') {
+        usage += img.thumbBlob.size;
+      } else if (img.thumbDataUrl) {
+        usage += estimateBase64Bytes(img.thumbDataUrl);
+      }
+
+      const { blob, thumbBlob, dataUrl, thumbDataUrl, ...meta } = img;
+      usage += estimateJsonBytes(meta);
+    }
+  } catch {
+    usage = 0;
+  }
+
+  let quota = 0;
+  let persisted = false;
+  if (typeof navigator !== 'undefined' && navigator.storage) {
+    try {
+      if (typeof navigator.storage.estimate === 'function') {
+        const est = await navigator.storage.estimate();
+        quota = est.quota || 0;
+      }
+      if (typeof navigator.storage.persisted === 'function') {
+        persisted = await navigator.storage.persisted();
+      }
+    } catch {
+      // Ignore quota estimation errors
+    }
+  }
+
+  return { usage, quota, persisted };
 }
 
 export async function requestPersistentStorage() {
