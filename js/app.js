@@ -1077,6 +1077,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
           <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '輸入書名（可直接點選輸入框並按 iPhone 鍵盤右下角 🎙️ 語音輸入）' : 'Enter title (tap input and use iPhone keyboard 🎙️ dictation)')}" required />
+          <div id="bf-title-suggestions"></div>
           <div class="row-wrap" style="margin-top:4px;">
             <button type="button" class="btn btn-brass btn-sm" id="btn-online-autofill">
               🔍 ${lang === 'zh-HK' ? '網上搜尋資料（Auto-Fill）' : 'Search Online (Auto-Fill)'}
@@ -1092,17 +1093,17 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           <label>${esc(t('book.authors'))}</label>
           <input class="input" id="bf-authors" name="authors" value="${esc(Array.isArray(data.authors) ? data.authors.join(', ') : (data.authors || ''))}" />
         </div>
-        <div class="grid-2">
+        <div style="display:grid;grid-template-columns:1.45fr 1fr;gap:10px;">
           <div class="field">
             <label>${esc(t('book.isbn13'))}</label>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <input class="input" id="bf-isbn13" name="isbn13" inputmode="numeric" value="${esc(data.isbn13 || '')}" style="flex:1;" />
-              <button type="button" class="btn-icon" id="btn-bf-scan-isbn" title="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}" aria-label="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}">📷</button>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <input class="input" id="bf-isbn13" name="isbn13" inputmode="numeric" value="${esc(data.isbn13 || '')}" style="flex:1;padding:8px 8px;font-size:0.84rem;font-variant-numeric:tabular-nums;letter-spacing:-0.02em;" />
+              <button type="button" class="btn-icon" id="btn-bf-scan-isbn" style="min-width:38px;width:38px;min-height:42px;" title="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}" aria-label="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}">📷</button>
             </div>
           </div>
           <div class="field">
             <label>${esc(t('book.isbn10'))}</label>
-            <input class="input" id="bf-isbn10" name="isbn10" value="${esc(data.isbn10 || '')}" />
+            <input class="input" id="bf-isbn10" name="isbn10" value="${esc(data.isbn10 || '')}" style="padding:8px 8px;font-size:0.84rem;font-variant-numeric:tabular-nums;" />
           </div>
         </div>
         <div id="bf-scanner-wrap" class="wood-panel stack-sm" style="padding:10px;" hidden>
@@ -1208,6 +1209,90 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         });
       }
 
+      // Non-destructive Title Conflict Resolution UI
+      const titleInput = body.querySelector('#bf-title');
+      const titleSugBox = body.querySelector('#bf-title-suggestions');
+      const titleOptions = []; // Array of unique candidate titles
+
+      const renderTitleSuggestions = () => {
+        if (!titleSugBox) return;
+        const currentVal = (titleInput?.value || '').trim();
+        const others = titleOptions.filter((opt) => opt && opt !== currentVal);
+        if (!others.length) {
+          titleSugBox.innerHTML = '';
+          return;
+        }
+        titleSugBox.innerHTML = `
+          <div class="wood-panel stack-sm" style="padding:10px 12px;margin-top:6px;border-color:var(--brass-gold);">
+            <div class="row-between">
+              <span style="font-size:0.78rem;color:var(--brass-bright);font-weight:600;">
+                💡 ${lang === 'zh-HK' ? 'ISBN 資料庫書名建議（點擊一鍵切換）：' : 'ISBN Title Suggestions (tap to switch):'}
+              </span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-dismiss-title-sug" style="min-height:26px;padding:0 8px;font-size:0.75rem;" aria-label="Dismiss">✕</button>
+            </div>
+            <div class="row-wrap">
+              ${others
+                .map(
+                  (cand, idx) => `
+                <button type="button" class="chip chip-amber" data-use-title-idx="${idx}" style="cursor:pointer;font-size:0.8rem;padding:5px 10px;">
+                  「${esc(cand)}」 ${lang === 'zh-HK' ? '採用' : 'Use'}
+                </button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+
+        titleSugBox.querySelector('#btn-dismiss-title-sug')?.addEventListener('click', () => {
+          titleOptions.length = 0;
+          titleSugBox.innerHTML = '';
+        });
+
+        titleSugBox.querySelectorAll('[data-use-title-idx]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const chosen = others[Number(btn.dataset.useTitleIdx)];
+            if (!chosen || !titleInput) return;
+            const prev = titleInput.value.trim();
+            if (prev && !titleOptions.includes(prev)) titleOptions.push(prev);
+            titleInput.value = chosen;
+            renderTitleSuggestions();
+          });
+        });
+      };
+
+      const applyTitleNonDestructive = (newTitles) => {
+        const list = (Array.isArray(newTitles) ? newTitles : [newTitles])
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        if (!list.length || !titleInput) return;
+
+        const existing = titleInput.value.trim();
+        if (!existing) {
+          titleInput.value = list[0];
+          for (const alt of list.slice(1)) {
+            if (!titleOptions.includes(alt)) titleOptions.push(alt);
+          }
+          if (titleOptions.length > 0 && !titleOptions.includes(list[0])) {
+            titleOptions.unshift(list[0]);
+          }
+          renderTitleSuggestions();
+          return;
+        }
+
+        // Preserve existing title and offer different ISBN titles as one-tap suggestions
+        let addedAny = false;
+        if (!titleOptions.includes(existing)) titleOptions.push(existing);
+        for (const cand of list) {
+          if (cand !== existing && !titleOptions.includes(cand)) {
+            titleOptions.push(cand);
+            addedAny = true;
+          }
+        }
+        if (addedAny) {
+          renderTitleSuggestions();
+        }
+      };
+
       // Inline ISBN-13 Barcode Scanner inside Book Form
       const isbn13ToIsbn10 = (isbn13) => {
         const clean = String(isbn13 || '').replace(/[^0-9]/g, '');
@@ -1264,11 +1349,11 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
               const matches = await lookupPublicBookApis({ isbn: clean });
               const found = matches[0] || null;
               if (found) {
+                applyTitleNonDestructive(matches.map((m) => m.title));
                 const fillIfEmpty = (sel, val) => {
                   const el = body.querySelector(sel);
                   if (el && val && !String(el.value || '').trim()) el.value = val;
                 };
-                fillIfEmpty('#bf-title', found.title);
                 fillIfEmpty('#bf-subtitle', found.subtitle);
                 fillIfEmpty('#bf-authors', (found.authors || []).join(', '));
                 fillIfEmpty('#bf-isbn10', found.isbn10);
@@ -1381,7 +1466,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           btn.addEventListener('click', async () => {
             const m = matches[Number(btn.dataset.autofillIdx)];
             if (!m) return;
-            if (m.title) body.querySelector('#bf-title').value = m.title;
+            if (m.title) applyTitleNonDestructive(m.title);
             if (m.subtitle) body.querySelector('#bf-subtitle').value = m.subtitle;
             if (m.authors.length) body.querySelector('#bf-authors').value = m.authors.join(', ');
             if (m.isbn13) body.querySelector('#bf-isbn13').value = m.isbn13;
