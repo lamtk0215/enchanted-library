@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.39';
-const APP_UPDATED_AT = '2026-12-13 12:04';
+const APP_VERSION = '1.0.40';
+const APP_UPDATED_AT = '2026-12-13 13:18';
 
 const state = {
   libraryFormat: 'all',
@@ -724,8 +724,16 @@ async function openBookDetailModal(bookId) {
               ✨ ${getLang() === 'zh-HK' ? 'AI 搜尋總結' : 'Generate (AI)'}
             </button>
           </div>
-          <div style="font-size:0.76rem;color:var(--text-muted);">
-            ${esc(getLang() === 'zh-HK' ? '註：以下內容由 Gemini AI 透過網上搜尋整理而成，屬 AI 總結，僅供參考。' : 'Note: Generated via Gemini AI Search — AI summary for reference only.')}
+          <div id="detail-keypoints-note" style="font-size:0.76rem;color:var(--text-muted);">
+            ${esc(
+              book.aiKeyPointsSource === 'standard'
+                ? getLang() === 'zh-HK'
+                  ? '註：以下內容由 Gemini 標準 AI 生成（依書目資訊與筆記整理），屬 AI 總結，僅供參考。'
+                  : 'Note: Generated via standard Gemini AI (using book details & notes) — AI summary for reference only.'
+                : getLang() === 'zh-HK'
+                  ? '註：以下內容由 Gemini AI 透過網上搜尋整理而成，屬 AI 總結，僅供參考。'
+                  : 'Note: Generated via Gemini AI Search — AI summary for reference only.'
+            )}
           </div>
           <div id="detail-keypoints-box">
             ${
@@ -862,23 +870,68 @@ async function openBookDetailModal(bookId) {
         const btn = e.currentTarget;
         const lang = getLang();
         const box = body.querySelector('#detail-keypoints-box');
+        const noteEl = body.querySelector('#detail-keypoints-note');
         btn.disabled = true;
         box.innerHTML = `<div class="notice-box">✨ ${esc(lang === 'zh-HK' ? '正在由 Gemini AI 搜尋並總結五大重點…' : 'Generating 5 key takeaways with Gemini AI Search…')}</div>`;
         try {
-          const points = await summarizeBookKeyPointsWithAI(book, lang);
-          await updateBook(book.id, { aiKeyPoints: points });
+          const { points, usedSearch } = await summarizeBookKeyPointsWithAI(book, lang, {
+            notes,
+            onStatus: (info) => {
+              if (info.phase === 'fallback_standard') {
+                box.innerHTML = `<div class="notice-box">🔄 ${esc(
+                  lang === 'zh-HK'
+                    ? `Google 搜尋接地受限（HTTP ${info.status}），正自動切換為標準 Gemini AI 生成五大重點…`
+                    : `Search Grounding limited (HTTP ${info.status}); automatically falling back to standard Gemini AI generation…`
+                )}</div>`;
+              } else if (info.phase === 'retrying') {
+                box.innerHTML = `<div class="notice-box">⏳ ${esc(
+                  lang === 'zh-HK'
+                    ? `遇到頻率限制（HTTP ${info.status}），將於 ${info.delaySec} 秒後自動重試（第 ${info.attempt}/${info.maxRetries} 次）…`
+                    : `Rate limited (HTTP ${info.status}) — retrying in ${info.delaySec}s (attempt ${info.attempt}/${info.maxRetries})…`
+                )}</div>`;
+              }
+            }
+          });
+          const source = usedSearch ? 'search' : 'standard';
+          await updateBook(book.id, { aiKeyPoints: points, aiKeyPointsSource: source });
+          if (noteEl) {
+            noteEl.textContent = usedSearch
+              ? lang === 'zh-HK'
+                ? '註：以下內容由 Gemini AI 透過網上搜尋整理而成，屬 AI 總結，僅供參考。'
+                : 'Note: Generated via Gemini AI Search — AI summary for reference only.'
+              : lang === 'zh-HK'
+                ? '註：以下內容由 Gemini 標準 AI 生成（依書目資訊與筆記整理），屬 AI 總結，僅供參考。'
+                : 'Note: Generated via standard Gemini AI (using book details & notes) — AI summary for reference only.';
+          }
           box.innerHTML = `<ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:6px;font-size:0.88rem;color:var(--parchment);">
             ${points.map((pt) => `<li>${esc(pt)}</li>`).join('')}
           </ol>`;
-          showToast(lang === 'zh-HK' ? '已完成 AI 五大重點總結' : 'AI 5 key takeaways saved', 'success');
+          showToast(
+            usedSearch
+              ? lang === 'zh-HK'
+                ? '已完成 AI 搜尋五大重點總結'
+                : 'AI Search 5 key takeaways saved'
+              : lang === 'zh-HK'
+                ? '已完成標準 AI 五大重點總結'
+                : 'Standard AI 5 key takeaways saved',
+            'success'
+          );
         } catch (err) {
           let msg = err.message;
           if (err.code === 'OFFLINE') msg = t('ai.offlineMsg');
           else if (err.code === 'NO_API_KEY') msg = t('ai.noKeyMsg');
           else if (err.code === 'INVALID_KEY') msg = t('ai.errInvalidKey');
-          else if (err.code === 'RATE_LIMIT') msg = t('ai.errRateLimit');
-          else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
-          box.innerHTML = `<div class="notice-box danger">${esc(msg)}</div>`;
+          else if (err.code === 'RATE_LIMIT') {
+            msg =
+              lang === 'zh-HK'
+                ? `Gemini API 配額或頻率受限（${err.message || 'HTTP 429'}）`
+                : `Gemini API quota / rate limit (${err.message || 'HTTP 429'})`;
+          } else if (err.code === 'SERVER_OVERLOADED') msg = t('ai.errOverloaded');
+          const detail = err.detail || (err.message && err.message !== msg ? err.message : '');
+          box.innerHTML = `<div class="notice-box danger">
+            <div>${esc(msg)}</div>
+            ${detail ? `<div style="margin-top:6px;font-size:0.76rem;opacity:0.85;font-family:var(--font-mono);word-break:break-word;">${esc(detail)}</div>` : ''}
+          </div>`;
         } finally {
           btn.disabled = false;
         }

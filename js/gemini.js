@@ -238,13 +238,46 @@ export async function recognizeBookCover(
   };
 }
 
+function isNonRetryableQuotaError(detail = '') {
+  const s = String(detail || '').toLowerCase();
+  return (
+    /\b(rpd|perday|per day|daily)\b/.test(s) ||
+    /limit\s*[:=]\s*0\b/.test(s) ||
+    /limit is 0/.test(s) ||
+    /generaterequestsperday/.test(s) ||
+    /billing/.test(s)
+  );
+}
+
+export function classifyQuotaDiagnostic(status, detail = '', lang = 'zh-HK') {
+  const s = String(detail || '').toLowerCase();
+  if (/grounding|google_search|search_grounding/.test(s)) {
+    return lang === 'zh-HK' ? 'Google 搜尋接地配額限制（Search Grounding Quota）' : 'Google Search Grounding Quota';
+  }
+  if (isNonRetryableQuotaError(detail)) {
+    return lang === 'zh-HK' ? '每日配額上限或零配額（RPD / Zero-Quota）' : 'Daily Quota (RPD) or Zero-Quota Limit';
+  }
+  if (status === 429) {
+    return lang === 'zh-HK' ? '每分鐘請求頻率限制（RPM Rate Limit）' : 'Per-Minute Rate Limit (RPM)';
+  }
+  return `HTTP ${status}`;
+}
+
 /**
- * Generates 5 key takeaways for a book using Gemini with Google Search Grounding.
- * Explicitly triggered by the user; never logs API keys or request headers.
+ * Generates 5 key takeaways for a book using Gemini.
+ * Attempts Google Search Grounding first; if grounded request fails with HTTP 429 / 403 / 400
+ * (quota/permission/unsupported), immediately falls back to a standard ungrounded Gemini call
+ * using the book's title, author, synopsis, and saved notes.
+ * Uses smart exponential backoff (10s, 25s) on retryable HTTP 429/503 and skips retries on RPD/zero-quota.
+ * Never logs API keys or request headers.
  */
-export async function summarizeBookKeyPointsWithAI(book, lang = 'zh-HK', { fetchImpl = fetch } = {}) {
+export async function summarizeBookKeyPointsWithAI(
+  book,
+  lang = 'zh-HK',
+  { fetchImpl = fetch, notes = [], onStatus = null, retryDelaysMs = [10000, 25000] } = {}
+) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new GeminiError('OFFLINE', 'Offline — AI summary unavailable');
+    throw new GeminiError('OFFLINE', 'Offline — AI summary unavailable', 'navigator.onLine === false');
   }
 
   const auth = getEffectiveGeminiApiKey();
@@ -265,63 +298,164 @@ export async function summarizeBookKeyPointsWithAI(book, lang = 'zh-HK', { fetch
 
   const authorsStr = (book.authors || []).join(', ');
   const isbnStr = book.isbn13 || book.isbn10 || '';
-  const prompt =
-    lang === 'zh-HK'
-      ? `請使用 Google 搜尋這本書的真實內容，並以繁體中文（香港用語）為讀者總結 5 個核心重點。
-書名：${book.title}
-${authorsStr ? `作者：${authorsStr}` : ''}
-${isbnStr ? `ISBN：${isbnStr}` : ''}
+  const synopsisStr = String(book.onlineSynopsis || book.description || '').trim().slice(0, 1200);
+  const notesStr = Array.isArray(notes)
+    ? notes
+        .map((n) => String(n?.content || '').trim())
+        .filter(Boolean)
+        .slice(0, 5)
+        .join('\n- ')
+        .slice(0, 800)
+    : '';
+
+  const buildPrompt = (useSearch) => {
+    const contextLines = [
+      `${lang === 'zh-HK' ? '書名' : 'Title'}: ${book.title}`,
+      authorsStr ? `${lang === 'zh-HK' ? '作者' : 'Author(s)'}: ${authorsStr}` : '',
+      isbnStr ? `ISBN: ${isbnStr}` : '',
+      synopsisStr ? `${lang === 'zh-HK' ? '簡介' : 'Synopsis'}: ${synopsisStr}` : '',
+      notesStr ? `${lang === 'zh-HK' ? '個人筆記' : 'Personal Notes'}:\n- ${notesStr}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    if (lang === 'zh-HK') {
+      return `${
+        useSearch
+          ? '請使用 Google 搜尋這本書的真實內容，並以繁體中文（香港用語）為讀者總結 5 個核心重點。'
+          : '請根據以下書籍資訊與你的知識，以繁體中文（香港用語）為讀者總結這本書的 5 個核心重點。'
+      }
+${contextLines}
 
 請僅輸出純 JSON 物件（不要加入任何說明文字或 markdown 標記）：
-{"points": ["重點一", "重點二", "重點三", "重點四", "重點五"]}`
-      : `Use Google Search to research this book and summarize 5 concise key takeaways in English.
-Title: ${book.title}
-${authorsStr ? `Author(s): ${authorsStr}` : ''}
-${isbnStr ? `ISBN: ${isbnStr}` : ''}
+{"points": ["重點一", "重點二", "重點三", "重點四", "重點五"]}`;
+    }
+
+    return `${
+      useSearch
+        ? 'Use Google Search to research this book and summarize 5 concise key takeaways in English.'
+        : 'Based on the book details below and your knowledge, summarize 5 concise key takeaways in English.'
+    }
+${contextLines}
 
 Return ONLY a valid JSON object (no markdown fences):
 {"points": ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5"]}`;
-
-  const reqInit = {
-    method: 'POST',
-    keepalive: false,
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-goog-api-key': apiKey
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      tools: [{ googleSearch: {} }],
-      generationConfig: {
-        temperature: 0.2,
-        thinkingConfig: { thinkingBudget: 0 }
-      }
-    })
   };
 
-  let response;
-  try {
-    response = await fetchImpl(buildUrl(model), reqInit);
-    if (response.status === 404 && model !== FALLBACK_MODEL) {
-      model = FALLBACK_MODEL;
-      response = await fetchImpl(buildUrl(model), reqInit);
+  const buildReqInit = (useSearch, includeThinkingConfig) => {
+    const body = {
+      contents: [{ parts: [{ text: buildPrompt(useSearch) }] }],
+      generationConfig: includeThinkingConfig
+        ? { temperature: 0.2, thinkingConfig: { thinkingBudget: 0 } }
+        : { temperature: 0.2 }
+    };
+    if (useSearch) {
+      body.tools = [{ googleSearch: {} }];
+    } else {
+      body.generationConfig.responseMimeType = 'application/json';
     }
-  } catch (err) {
-    throw new GeminiError('NETWORK_ERROR', 'Network error while contacting Gemini API', err?.message || String(err));
+    return {
+      method: 'POST',
+      keepalive: false,
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-goog-api-key': apiKey
+      },
+      body: JSON.stringify(body)
+    };
+  };
+
+  const executeRequest = async (useSearch, allowBackoffRetries) => {
+    let useThinkingConfig = true;
+    let retriedWithoutThinking = false;
+    let retriedFallbackModel = false;
+    const maxRetries = allowBackoffRetries ? retryDelaysMs.length : 0;
+
+    let response;
+    let lastDetail = '';
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        response = await fetchImpl(buildUrl(model), buildReqInit(useSearch, useThinkingConfig));
+      } catch (err) {
+        throw new GeminiError(
+          'NETWORK_ERROR',
+          'Network error while contacting Gemini API',
+          err?.message || String(err)
+        );
+      }
+
+      if (response.status === 404 && model !== FALLBACK_MODEL && !retriedFallbackModel) {
+        model = FALLBACK_MODEL;
+        retriedFallbackModel = true;
+        attempt--;
+        continue;
+      }
+
+      if (response.status === 400 && useThinkingConfig && !retriedWithoutThinking) {
+        useThinkingConfig = false;
+        retriedWithoutThinking = true;
+        attempt--;
+        continue;
+      }
+
+      if (response.ok) {
+        return { response, detail: '' };
+      }
+
+      lastDetail = await extractHttpErrorDetail(response);
+
+      if ((response.status === 429 || response.status === 503) && attempt < maxRetries) {
+        if (response.status === 429 && isNonRetryableQuotaError(lastDetail)) {
+          break;
+        }
+        const delayMs = retryDelaysMs[attempt];
+        onStatus?.({
+          phase: 'retrying',
+          attempt: attempt + 1,
+          maxRetries,
+          delaySec: Math.round(delayMs / 1000),
+          status: response.status,
+          detail: lastDetail
+        });
+        await sleep(delayMs);
+        continue;
+      }
+      break;
+    }
+
+    return { response, detail: lastDetail };
+  };
+
+  // Phase 1: Try grounded Google Search request first (no slow retries on grounded 429/403/400)
+  let usedSearch = true;
+  let { response, detail } = await executeRequest(true, false);
+
+  // Automatic fallback without Search Grounding on HTTP 429 / 403 / 400
+  if (!response.ok && (response.status === 429 || response.status === 403 || response.status === 400)) {
+    usedSearch = false;
+    onStatus?.({
+      phase: 'fallback_standard',
+      status: response.status,
+      detail
+    });
+    const fallbackResult = await executeRequest(false, true);
+    response = fallbackResult.response;
+    detail = fallbackResult.detail;
   }
 
   if (response.status === 401 || response.status === 403) {
-    throw new GeminiError('INVALID_KEY', 'Invalid or unauthorized Gemini API key', await extractHttpErrorDetail(response));
+    throw new GeminiError('INVALID_KEY', 'Invalid or unauthorized Gemini API key', detail);
   }
   if (response.status === 429) {
-    throw new GeminiError('RATE_LIMIT', 'Gemini API rate limit exceeded', await extractHttpErrorDetail(response));
+    const quotaType = classifyQuotaDiagnostic(429, detail, lang);
+    throw new GeminiError('RATE_LIMIT', quotaType, detail);
   }
   if (response.status === 503) {
-    throw new GeminiError('SERVER_OVERLOADED', 'Gemini API server temporarily overloaded', await extractHttpErrorDetail(response));
+    throw new GeminiError('SERVER_OVERLOADED', 'Gemini API server temporarily overloaded', detail);
   }
   if (!response.ok) {
-    throw new GeminiError('API_ERROR', `Gemini API returned HTTP ${response.status}`, await extractHttpErrorDetail(response));
+    throw new GeminiError('API_ERROR', `Gemini API returned HTTP ${response.status}`, detail);
   }
 
   const data = await response.json();
@@ -332,7 +466,7 @@ Return ONLY a valid JSON object (no markdown fences):
 
   const jsonMatch = rawText.match(/\{[\s\S]*\}/);
   if (!jsonMatch) {
-    throw new GeminiError('INVALID_JSON', 'Could not parse AI summary JSON');
+    throw new GeminiError('INVALID_JSON', 'Could not parse AI summary JSON', rawText.slice(0, 160));
   }
   const parsed = JSON.parse(jsonMatch[0]);
   const points = Array.isArray(parsed?.points)
@@ -341,7 +475,13 @@ Return ONLY a valid JSON object (no markdown fences):
   if (!points.length) {
     throw new GeminiError('INVALID_JSON', 'AI returned empty key points');
   }
-  return points;
+
+  if (auth.isTrial) {
+    incrementTrialUsageCount();
+  }
+
+  return { points, usedSearch };
 }
+
 
 
