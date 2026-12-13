@@ -739,3 +739,63 @@ input[type="date"].input {
   white-space: pre-wrap;
 }
 
+/* Today's Recommendation Swipe Carousel */
+.rec-counter {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--parchment-muted);
+  background: rgba(140, 107, 22, 0.14);
+  border: 1px solid rgba(140, 107, 22, 0.35);
+  border-radius: var(--radius-pill);
+  padding: 2px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-carousel-track {
+  display: flex;
+  flex-direction: row;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  gap: 0;
+}
+
+.rec-carousel-track::-webkit-scrollbar {
+  display: none;
+}
+
+.rec-carousel-slide {
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 100%;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+
+.rec-pagination-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(140, 107, 22, 0.32);
+  border: 1px solid rgba(140, 107, 22, 0.45);
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+
+.rec-dot.active {
+  background: var(--brass-gold);
+  border-color: var(--brass-bright);
+  transform: scale(1.25);
+}
+
+

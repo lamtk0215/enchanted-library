@@ -5,7 +5,7 @@ import { getAllCategories, getMainCategories, addCustomSubcategory, deleteCustom
 import { createBookWithCopy, updateBook, permanentlyDeleteBook, restoreBook, getBookById, findBooksByIsbn } from './books.js';
 import { addCopy, updateCopy, softDeleteCopy, getCopiesForBook, calculateProgress, getLocationLabel, getPlatformLabel } from './copies.js';
 import { addNote, deleteNote, getNotesForBook } from './notes.js';
-import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation } from './reading.js';
+import { logReadingSession, deleteReadingLog, getLogsForBook, getRecentReadingLogs, computeReadingStats, getDailyRecommendation, getDailyRecommendations } from './reading.js';
 import { addWishlistItem, updateWishlistItem, softDeleteWishlistItem, getAllWishlistItems, checkWishlistDuplicate, purchaseWishlistItem } from './wishlist.js';
 import { searchLibrary } from './search.js';
 import { compressCoverImage, rotateCompressedImage90, saveCompressedBookImage, getImageRecord, linkImageToBook, getThumbnailUrl, getFullCoverUrl, clearThumbnailCache, cleanupOrphanImagesAndCaches } from './images.js';
@@ -166,10 +166,10 @@ async function renderLobby(main) {
     getRecentReadingLogs(5)
   ]);
 
-  if (!state.dailyRec) {
-    state.dailyRec = await getDailyRecommendation();
+  if (!Array.isArray(state.dailyRec) || state.dailyRec.length === 0) {
+    state.dailyRec = await getDailyRecommendations({ count: 5 });
   }
-  const rec = state.dailyRec;
+  const recs = state.dailyRec;
   const lang = getLang();
 
   const recentBooksMap = new Map();
@@ -202,29 +202,46 @@ async function renderLobby(main) {
         <input type="search" class="input" id="lobby-quick-search" placeholder="${esc(t('lobby.quickSearch'))}" />
       </div>
 
-      <!-- Daily Recommendation Parchment Card -->
+      <!-- Daily Recommendation Parchment Card (5-Book Swipe Carousel) -->
       <div class="parchment-card" id="daily-rec-card">
-        <div class="row-between" style="margin-bottom:8px;">
+        <div class="row-between" style="margin-bottom:10px;">
           <h3 style="color:var(--parchment-ink);">📜 ${esc(t('lobby.dailyRec'))}</h3>
+          ${recs.length > 1 ? `<span class="rec-counter" id="rec-counter">1 / ${recs.length}</span>` : ''}
         </div>
         ${
-          rec
+          recs.length > 0
             ? `
-          <div style="display:grid;grid-template-columns:68px 1fr;gap:12px;align-items:start;">
-            <div class="book-cover-box" style="width:68px;border-radius:6px;" ${rec.book.coverImageId ? `data-cover-id="${esc(rec.book.coverImageId)}" data-cover-alt="${esc(rec.book.title)}"` : ''}>
-              ${renderCoverPlaceholder(rec.book.title, '', true)}
-            </div>
-            <div class="stack-sm">
-              <div style="font-family:var(--font-serif);font-weight:700;font-size:1.05rem;">${esc(rec.book.title)}</div>
-              <div class="muted" style="font-size:0.84rem;">${esc((rec.book.authors || []).join(', ') || '—')}</div>
-              <div style="font-size:0.82rem;">📍 ${esc(rec.copy.format === 'physical' ? rec.copy.location : rec.copy.platform)}</div>
-              <div class="brass-progress"><div class="brass-progress-fill" style="width:${calculateProgress(rec.copy.currentPage, rec.copy.totalPages)}%;"></div></div>
-              <p class="muted" style="font-size:0.82rem;">${esc(t(`recReasons.${rec.reasonKey}`))}</p>
-              <div>
-                <button type="button" class="btn btn-wax btn-sm" id="btn-open-rec" data-book-id="${esc(rec.book.id)}">${esc(t('lobby.openBook'))}</button>
-              </div>
-            </div>
+          <div class="rec-carousel-track" id="rec-carousel-track">
+            ${recs
+              .map(
+                (rec) => `
+              <div class="rec-carousel-slide">
+                <div style="display:grid;grid-template-columns:68px 1fr;gap:12px;align-items:start;">
+                  <div class="book-cover-box" style="width:68px;border-radius:6px;" ${rec.book.coverImageId ? `data-cover-id="${esc(rec.book.coverImageId)}" data-cover-alt="${esc(rec.book.title)}"` : ''}>
+                    ${renderCoverPlaceholder(rec.book.title, '', true)}
+                  </div>
+                  <div class="stack-sm" style="min-width:0;">
+                    <div style="font-family:var(--font-serif);font-weight:700;font-size:1.05rem;">${esc(rec.book.title)}</div>
+                    <div class="muted" style="font-size:0.84rem;">${esc((rec.book.authors || []).join(', ') || '—')}</div>
+                    <div style="font-size:0.82rem;">📍 ${esc(rec.copy.format === 'physical' ? getLocationLabel(rec.copy.location, lang) : getPlatformLabel(rec.copy.platform, lang))}</div>
+                    <div class="brass-progress"><div class="brass-progress-fill" style="width:${calculateProgress(rec.copy.currentPage, rec.copy.totalPages)}%;"></div></div>
+                    <p class="muted" style="font-size:0.82rem;">${esc(t(`recReasons.${rec.reasonKey}`))}</p>
+                    <div>
+                      <button type="button" class="btn btn-wax btn-sm" data-open-book="${esc(rec.book.id)}">${esc(t('lobby.openBook'))}</button>
+                    </div>
+                  </div>
+                </div>
+              </div>`
+              )
+              .join('')}
           </div>
+          ${
+            recs.length > 1
+              ? `<div class="rec-pagination-dots" id="rec-pagination-dots">
+                  ${recs.map((_, idx) => `<button type="button" class="rec-dot ${idx === 0 ? 'active' : ''}" data-rec-idx="${idx}" aria-label="Slide ${idx + 1}"></button>`).join('')}
+                </div>`
+              : ''
+          }
         `
             : `<p class="muted">${esc(t('lobby.noRec'))}</p>`
         }
@@ -330,9 +347,33 @@ async function renderLobby(main) {
     }
   });
 
-  main.querySelector('#btn-open-rec')?.addEventListener('click', (e) => {
-    openBookDetailModal(e.currentTarget.dataset.bookId);
-  });
+  const recTrack = main.querySelector('#rec-carousel-track');
+  const recCounter = main.querySelector('#rec-counter');
+  const recDots = Array.from(main.querySelectorAll('#rec-pagination-dots .rec-dot'));
+  if (recTrack && recs.length > 1) {
+    let scrollRaf = null;
+    const syncActiveSlide = () => {
+      scrollRaf = null;
+      const w = recTrack.clientWidth || 1;
+      const activeIdx = Math.max(0, Math.min(recs.length - 1, Math.round(recTrack.scrollLeft / w)));
+      if (recCounter) recCounter.textContent = `${activeIdx + 1} / ${recs.length}`;
+      recDots.forEach((dot, idx) => dot.classList.toggle('active', idx === activeIdx));
+    };
+    recTrack.addEventListener(
+      'scroll',
+      () => {
+        if (!scrollRaf) scrollRaf = requestAnimationFrame(syncActiveSlide);
+      },
+      { passive: true }
+    );
+    recDots.forEach((dot) => {
+      dot.addEventListener('click', () => {
+        const idx = Number(dot.dataset.recIdx) || 0;
+        const w = recTrack.clientWidth || 0;
+        recTrack.scrollTo({ left: idx * w, behavior: 'smooth' });
+      });
+    });
+  }
 
   main.querySelectorAll('[data-open-book]').forEach((btn) => {
     btn.addEventListener('click', () => openBookDetailModal(btn.dataset.openBook));
@@ -340,9 +381,9 @@ async function renderLobby(main) {
 
   main.querySelector('#btn-ask-owl')?.addEventListener('click', async () => {
     const stageEl = main.querySelector('#owl-stage');
-    const nextRec = await getDailyRecommendation({ forceRandom: true });
+    const nextRecs = await getDailyRecommendations({ count: 5, forceRandom: true });
     playOwlDeliverySequence(stageEl, () => {
-      state.dailyRec = nextRec;
+      state.dailyRec = nextRecs;
       renderCurrentRoute();
     });
   });

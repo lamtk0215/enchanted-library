@@ -275,3 +275,88 @@ export async function getDailyRecommendation({ forceRandom = false } = {}) {
 
   return { book: pickedBook, copy: pickedCopy, reasonKey };
 }
+
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export async function getDailyRecommendations({ count = 5, forceRandom = false } = {}) {
+  const today = todayDateStr();
+  const [books, copies, recentRecs] = await Promise.all([
+    getAllBooks(),
+    getAllCopies(),
+    db.recommendations.toArray()
+  ]);
+
+  const activeBookMap = new Map(books.map((b) => [b.id, b]));
+
+  const eligible = copies.filter((c) => {
+    if (!activeBookMap.has(c.bookId)) return false;
+    if (c.format === 'physical' && c.isBorrowed) return false;
+    return true;
+  });
+
+  if (eligible.length === 0) return [];
+
+  // Deduplicate by bookId, prioritizing reading > unread > completed
+  const statusRank = { reading: 0, unread: 1, completed: 2 };
+  const bestCopyByBook = new Map();
+  for (const c of eligible) {
+    const existing = bestCopyByBook.get(c.bookId);
+    if (!existing || (statusRank[c.status] ?? 9) < (statusRank[existing.status] ?? 9)) {
+      bestCopyByBook.set(c.bookId, c);
+    }
+  }
+
+  const uniqueCopies = Array.from(bestCopyByBook.values());
+  const preferred = shuffleArray(uniqueCopies.filter((c) => c.status === 'unread' || c.status === 'reading'));
+  const fallback = shuffleArray(uniqueCopies.filter((c) => c.status !== 'unread' && c.status !== 'reading'));
+  const orderedPool = [...preferred, ...fallback];
+
+  const selected = [];
+  const usedBookIds = new Set();
+
+  // If not forcing random, anchor today's first recommendation if still eligible
+  if (!forceRandom) {
+    const todayRec = recentRecs
+      .filter((r) => r.date === today)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (todayRec && bestCopyByBook.has(todayRec.bookId)) {
+      const anchorCopy = bestCopyByBook.get(todayRec.bookId);
+      const anchorBook = activeBookMap.get(todayRec.bookId);
+      const reasonKey = anchorCopy.status === 'reading' ? 'reading' : anchorCopy.status === 'unread' ? 'unread' : 'random';
+      selected.push({ book: anchorBook, copy: anchorCopy, reasonKey });
+      usedBookIds.add(anchorBook.id);
+    }
+  }
+
+  for (const c of orderedPool) {
+    if (selected.length >= count) break;
+    if (usedBookIds.has(c.bookId)) continue;
+    const book = activeBookMap.get(c.bookId);
+    if (!book) continue;
+    const reasonKey = c.status === 'reading' ? 'reading' : c.status === 'unread' ? 'unread' : 'random';
+    selected.push({ book, copy: c, reasonKey });
+    usedBookIds.add(book.id);
+  }
+
+  if (forceRandom && selected.length > 0) {
+    const first = selected[0];
+    await db.recommendations.add({
+      id: generateId(),
+      bookId: first.book.id,
+      copyId: first.copy.id,
+      date: today,
+      reasonKey: first.reasonKey,
+      createdAt: nowISO()
+    });
+  }
+
+  return selected;
+}
+
