@@ -1046,13 +1046,27 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.isbn13'))}</label>
-            <input class="input" id="bf-isbn13" name="isbn13" value="${esc(data.isbn13 || '')}" />
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input class="input" id="bf-isbn13" name="isbn13" inputmode="numeric" value="${esc(data.isbn13 || '')}" style="flex:1;" />
+              <button type="button" class="btn-icon" id="btn-bf-scan-isbn" title="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}" aria-label="${lang === 'zh-HK' ? '掃描 ISBN 條碼' : 'Scan ISBN Barcode'}">📷</button>
+            </div>
           </div>
           <div class="field">
             <label>${esc(t('book.isbn10'))}</label>
             <input class="input" id="bf-isbn10" name="isbn10" value="${esc(data.isbn10 || '')}" />
           </div>
         </div>
+        <div id="bf-scanner-wrap" class="wood-panel stack-sm" style="padding:10px;" hidden>
+          <div class="row-between">
+            <span style="font-size:0.82rem;color:var(--brass-bright);">📷 ${esc(t('barcode.scanning'))}</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-bf-stop-scan" style="min-height:32px;padding:2px 10px;">✕</button>
+          </div>
+          <div style="position:relative;border-radius:8px;overflow:hidden;background:#000;">
+            <video id="bf-isbn-video" playsinline muted style="width:100%;max-height:200px;display:block;object-fit:cover;"></video>
+            <div aria-hidden="true" style="position:absolute;left:12%;top:30%;width:76%;height:40%;border:2px solid var(--brass-bright);border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,0.42);pointer-events:none;"></div>
+          </div>
+        </div>
+        <div id="bf-scanner-status"></div>
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.publisher'))}</label>
@@ -1060,7 +1074,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           </div>
           <div class="field">
             <label>${esc(t('book.pubYear'))}</label>
-            <input class="input" id="bf-pubYear" type="number" name="publicationYear" value="${esc(data.publicationYear || '')}" />
+            <input class="input" id="bf-pubYear" type="number" inputmode="numeric" name="publicationYear" value="${esc(data.publicationYear || '')}" />
           </div>
         </div>
         <div class="grid-2">
@@ -1119,7 +1133,7 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
           </div>
           <div class="field">
             <label>${esc(t('book.totalPages'))}</label>
-            <input class="input" id="bf-totalPages" type="number" min="0" name="copyTotalPages" value="${Number(data.totalPages) || 0}" />
+            <input class="input" id="bf-totalPages" type="number" inputmode="numeric" min="0" name="copyTotalPages" value="${Number(data.totalPages) || 0}" />
           </div>
         `
             : ''
@@ -1133,6 +1147,130 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
     `,
     (body) => {
       body.querySelector('#btn-cancel-book')?.addEventListener('click', closeModal);
+
+      // Auto-clear default '0' on focus and restore '0' on blur if left empty
+      const totalPagesInput = body.querySelector('#bf-totalPages');
+      if (totalPagesInput) {
+        totalPagesInput.addEventListener('focus', () => {
+          if (totalPagesInput.value.trim() === '0') totalPagesInput.value = '';
+        });
+        totalPagesInput.addEventListener('blur', () => {
+          if (totalPagesInput.value.trim() === '') totalPagesInput.value = '0';
+        });
+      }
+
+      // Inline ISBN-13 Barcode Scanner inside Book Form
+      const isbn13ToIsbn10 = (isbn13) => {
+        const clean = String(isbn13 || '').replace(/[^0-9]/g, '');
+        if (clean.length !== 13 || !clean.startsWith('978')) return '';
+        const core = clean.slice(3, 12);
+        let sum = 0;
+        for (let i = 0; i < 9; i++) sum += Number(core[i]) * (10 - i);
+        const rem = (11 - (sum % 11)) % 11;
+        return core + (rem === 10 ? 'X' : String(rem));
+      };
+
+      const scannerWrap = body.querySelector('#bf-scanner-wrap');
+      const scannerVideo = body.querySelector('#bf-isbn-video');
+      const scannerStatus = body.querySelector('#bf-scanner-status');
+
+      const stopInlineScanner = () => {
+        if (activeBarcodeStop) {
+          activeBarcodeStop();
+          activeBarcodeStop = null;
+        }
+        if (scannerWrap) scannerWrap.hidden = true;
+      };
+
+      body.querySelector('#btn-bf-stop-scan')?.addEventListener('click', stopInlineScanner);
+
+      body.querySelector('#btn-bf-scan-isbn')?.addEventListener('click', async () => {
+        if (scannerWrap && !scannerWrap.hidden) {
+          stopInlineScanner();
+          return;
+        }
+        if (scannerStatus) scannerStatus.innerHTML = '';
+        if (scannerWrap) scannerWrap.hidden = false;
+        activeBarcodeStop = await startIsbnScanner(
+          scannerVideo,
+          async (scannedIsbn) => {
+            stopInlineScanner();
+            const clean = String(scannedIsbn || '').replace(/[^0-9Xx]/g, '').toUpperCase();
+            if (clean.length === 13) {
+              body.querySelector('#bf-isbn13').value = clean;
+              const converted10 = isbn13ToIsbn10(clean);
+              if (converted10 && !body.querySelector('#bf-isbn10').value.trim()) {
+                body.querySelector('#bf-isbn10').value = converted10;
+              }
+            } else if (clean.length === 10) {
+              body.querySelector('#bf-isbn10').value = clean;
+            }
+            showToast(t('barcode.detected', { isbn: clean }), 'success');
+
+            // Auto-fill remaining blank fields from public book APIs if online
+            if (navigator.onLine !== false) {
+              if (scannerStatus) {
+                scannerStatus.innerHTML = `<div class="notice-box">🔍 ${esc(lang === 'zh-HK' ? '正在查詢此 ISBN 書籍資料…' : 'Looking up book details for ISBN…')}</div>`;
+              }
+              const matches = await lookupPublicBookApis({ isbn: clean });
+              const found = matches[0] || null;
+              if (found) {
+                const fillIfEmpty = (sel, val) => {
+                  const el = body.querySelector(sel);
+                  if (el && val && !String(el.value || '').trim()) el.value = val;
+                };
+                fillIfEmpty('#bf-title', found.title);
+                fillIfEmpty('#bf-subtitle', found.subtitle);
+                fillIfEmpty('#bf-authors', (found.authors || []).join(', '));
+                fillIfEmpty('#bf-isbn10', found.isbn10);
+                fillIfEmpty('#bf-publisher', found.publisher);
+                fillIfEmpty('#bf-pubYear', found.publicationYear ? String(found.publicationYear) : '');
+                fillIfEmpty('#bf-description', found.description);
+                if (found.totalPages && totalPagesInput && (!totalPagesInput.value || totalPagesInput.value === '0')) {
+                  totalPagesInput.value = String(found.totalPages);
+                }
+                if (found.categoryHint) {
+                  const catSel = body.querySelector('#bf-categoryId');
+                  if (catSel && catSel.value === 'cat-unclassified') {
+                    const catId = await findCategoryByCodeOrName(found.categoryHint);
+                    if (catId) catSel.value = catId;
+                  }
+                  fillIfEmpty('#bf-subcategory', found.subcategory);
+                }
+                if (found.coverUrl && !pendingCompressedCover && !uploadedImageId) {
+                  try {
+                    const imgRes = await fetch(found.coverUrl);
+                    if (imgRes.ok) {
+                      const blob = await imgRes.blob();
+                      pendingCompressedCover = await compressCoverImage(blob);
+                      const previewBox = body.querySelector('#book-form-cover-preview');
+                      if (previewBox && pendingCompressedCover.dataUrl) {
+                        previewBox.innerHTML = `<img src="${pendingCompressedCover.dataUrl}" alt="Cover preview" />`;
+                      }
+                    }
+                  } catch {
+                    // Non-fatal
+                  }
+                }
+                if (scannerStatus) scannerStatus.innerHTML = '';
+                showToast(lang === 'zh-HK' ? '已自動補全書籍資料！' : 'Book details auto-filled!', 'success');
+              } else if (scannerStatus) {
+                scannerStatus.innerHTML = '';
+              }
+            }
+          },
+          (err) => {
+            stopInlineScanner();
+            if (scannerStatus) {
+              scannerStatus.innerHTML = `<div class="notice-box danger">${esc(
+                lang === 'zh-HK'
+                  ? '無法開啟相機掃描（請確認已允許相機權限，或直接手動輸入 ISBN）。'
+                  : 'Camera unavailable or permission denied. You can still type the ISBN manually.'
+              )} (${esc(err?.message || 'Camera error')})</div>`;
+            }
+          }
+        );
+      });
 
       // Toggle physical location vs digital platform
       const formatSelect = body.querySelector('#book-copy-format');
@@ -1502,11 +1640,11 @@ async function openCopyFormModal(bookId, copy = null) {
         <div class="grid-2">
           <div class="field">
             <label>${esc(t('book.currentPage'))}</label>
-            <input class="input" type="number" min="0" name="currentPage" value="${copy?.currentPage ?? 0}" />
+            <input class="input" id="copy-currentPage" type="number" inputmode="numeric" min="0" name="currentPage" value="${copy?.currentPage ?? 0}" />
           </div>
           <div class="field">
             <label>${esc(t('book.totalPages'))}</label>
-            <input class="input" type="number" min="0" name="totalPages" value="${copy?.totalPages ?? 0}" />
+            <input class="input" id="copy-totalPages" type="number" inputmode="numeric" min="0" name="totalPages" value="${copy?.totalPages ?? 0}" />
           </div>
         </div>
         <div class="field">
@@ -1564,6 +1702,17 @@ async function openCopyFormModal(bookId, copy = null) {
       </form>
     `,
     (body) => {
+      for (const sel of ['#copy-currentPage', '#copy-totalPages']) {
+        const el = body.querySelector(sel);
+        if (!el) continue;
+        el.addEventListener('focus', () => {
+          if (el.value.trim() === '0') el.value = '';
+        });
+        el.addEventListener('blur', () => {
+          if (el.value.trim() === '') el.value = '0';
+        });
+      }
+
       const fmtSel = body.querySelector('#copy-format-select');
       const locSel = body.querySelector('#copy-location-select');
       const physFields = body.querySelector('#copy-physical-fields');
