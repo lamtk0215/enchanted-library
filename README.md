@@ -12,7 +12,7 @@ A private, single-user, offline-first personal library Progressive Web App (PWA)
 - **Local IndexedDB (`EnchantedLibraryDB`)**: Managed via vendored `js/vendor/dexie.mjs` across 10 object stores (`books`, `book_copies`, `book_images`, `reading_logs`, `notes`, `wishlists`, `categories`, `settings`, `achievements`, `recommendations`).
 - **Strict Separation of `Book` and `BookCopy`**: One book can hold multiple physical and digital copies with independent reading progress, locations, platforms, and borrowing status. Deleting a single copy never deletes the parent book, notes, or reading logs.
 - **Optional Gemini AI**: Only a single, explicitly user-submitted compressed cover image (~400px width) and recognition prompt are sent to Google Gemini when you tap **Recognize**. Your API key is stored locally in `localStorage`, never hardcoded, never logged, and never exported in backups.
-- **Encrypted `.elib` Backups**: Uses the browser's Web Crypto API (`PBKDF2-SHA256`, 210,000 iterations + `AES-256-GCM` with random 16-byte salt and 12-byte IV), with pre-import snapshots and automatic transactional rollback on failure.
+- **Encrypted `.plib` Backups**: Uses the browser's Web Crypto API (`PBKDF2-SHA256`, 210,000 iterations + `AES-256-GCM` with random 16-byte salt and 12-byte IV), with pre-import snapshots and automatic transactional rollback on failure.
 
 ---
 
@@ -80,6 +80,6 @@ python3 -m http.server 8080
 ## Known Limitations
 
 1. **Browser-Local API Key Storage**: Client-side `localStorage` is not a server-grade secret vault. Avoid storing your Gemini API key on shared devices.
-2. **Browser Storage Eviction**: IndexedDB storage is not guaranteed permanent by browsers (especially if site data is cleared). Export encrypted `.elib` backups regularly from **Workshop**.
+2. **Browser Storage Eviction**: IndexedDB storage is not guaranteed permanent by browsers (especially if site data is cleared). Export encrypted `.plib` backups regularly from **Workshop**.
 3. **iOS Safari `BarcodeDetector`**: Native `BarcodeDetector` is not supported in all iOS Safari versions. The app automatically falls back to manual ISBN entry and camera-to-AI cover recognition.
 4. **Custom Classification**: Uses a private-library classification inspired by Dewey Decimal (`000`–`900` + `UNCLASSIFIED`), not the official Hong Kong Public Libraries catalogue taxonomy.

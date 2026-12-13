@@ -161,7 +161,7 @@ async function run() {
   removeGeminiApiKey();
 
   const encrypted = await encryptBackupPayload(payload, 'S3cretLibrary!');
-  assert.equal(encrypted.format, 'ELIB_ENCRYPTED');
+  assert.equal(encrypted.format, 'PLIB_ENCRYPTED');
 
   await assert.rejects(() => decryptBackupEnvelope(encrypted, 'WrongPassword'), /WRONG_PASSWORD/);
   const decrypted = await decryptBackupEnvelope(encrypted, 'S3cretLibrary!');

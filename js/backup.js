@@ -93,7 +93,7 @@ export async function gatherBackupPayload() {
   const settings = rawSettings.filter((s) => !SECRET_SETTING_KEYS.has(s.key));
 
   const payload = {
-    app: 'THE_ENCHANTED_LIBRARY',
+    app: 'POCKET_LIBRARY',
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: nowISO(),
     data: {
@@ -118,7 +118,10 @@ export function validateBackupPayload(payload) {
   if (!payload || typeof payload !== 'object') {
     throw new Error('Invalid backup object');
   }
-  if (payload.app !== 'THE_ENCHANTED_LIBRARY' || !payload.data) {
+  if (
+    (payload.app !== 'POCKET_LIBRARY' && payload.app !== 'THE_ENCHANTED_LIBRARY') ||
+    !payload.data
+  ) {
     throw new Error('Unrecognized backup format');
   }
   const requiredStores = [
@@ -164,8 +167,8 @@ export async function encryptBackupPayload(payload, password) {
   );
 
   return {
-    app: 'THE_ENCHANTED_LIBRARY',
-    format: 'ELIB_ENCRYPTED',
+    app: 'POCKET_LIBRARY',
+    format: 'PLIB_ENCRYPTED',
     schemaVersion: BACKUP_SCHEMA_VERSION,
     kdf: 'PBKDF2-SHA256',
     iterations: PBKDF2_ITERATIONS,
@@ -178,8 +181,8 @@ export async function encryptBackupPayload(payload, password) {
 }
 
 export async function decryptBackupEnvelope(envelope, password) {
-  if (!envelope || envelope.format !== 'ELIB_ENCRYPTED') {
-    throw new Error('Not an encrypted .elib backup');
+  if (!envelope || (envelope.format !== 'PLIB_ENCRYPTED' && envelope.format !== 'ELIB_ENCRYPTED')) {
+    throw new Error('Not an encrypted .plib backup');
   }
   const salt = base64ToBytes(envelope.salt);
   const iv = base64ToBytes(envelope.iv);
@@ -210,7 +213,7 @@ export function inspectBackupText(rawText) {
   } catch {
     throw new Error('Invalid JSON file');
   }
-  if (parsed?.format === 'ELIB_ENCRYPTED') {
+  if (parsed?.format === 'PLIB_ENCRYPTED' || parsed?.format === 'ELIB_ENCRYPTED') {
     return { encrypted: true, schemaVersion: parsed.schemaVersion || 1, envelope: parsed };
   }
   validateBackupPayload(parsed);
@@ -349,7 +352,7 @@ export async function triggerBackupDownload({ encrypted = false, password = '' }
 
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = encrypted
-    ? `pocket-library-backup-${dateTag}.elib`
+    ? `pocket-library-backup-${dateTag}.plib`
     : `pocket-library-backup-${dateTag}.json`;
 
   const url = URL.createObjectURL(blob);

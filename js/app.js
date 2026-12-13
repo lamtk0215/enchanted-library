@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.31';
-const APP_UPDATED_AT = '2026-12-13 11:07';
+const APP_VERSION = '1.0.32';
+const APP_UPDATED_AT = '2026-12-13 11:09';
 
 const state = {
   libraryFormat: 'all',
@@ -2187,10 +2187,10 @@ async function renderWorkshop(main) {
           <button type="button" class="btn btn-brass btn-sm" id="btn-save-key">${esc(t('workshop.saveKey'))}</button>
           <button type="button" class="btn btn-danger btn-sm" id="btn-remove-key">${esc(t('workshop.removeKey'))}</button>
         </div>
-        <div class="grid-2">
+        <div class="stack-sm">
           <div class="field">
             <label>${esc(t('workshop.apiModel'))}</label>
-            <select class="select" id="ws-model">
+            <select class="select" id="ws-model" style="width:100%;min-width:0;max-width:100%;">
               <option value="gemini-2.5-flash-lite" ${settings.geminiModel === 'gemini-2.5-flash-lite' ? 'selected' : ''}>gemini-2.5-flash-lite (${getLang() === 'zh-HK' ? '極速推薦' : 'Fastest'})</option>
               <option value="gemini-2.5-flash" ${settings.geminiModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash</option>
               <option value="gemini-flash-latest" ${settings.geminiModel === 'gemini-flash-latest' ? 'selected' : ''}>gemini-flash-latest</option>
@@ -2203,7 +2203,7 @@ async function renderWorkshop(main) {
           </div>
           <div class="field">
             <label>${esc(t('workshop.apiEndpoint'))}</label>
-            <input class="input" id="ws-endpoint" value="${esc(settings.geminiEndpoint)}" />
+            <input class="input" id="ws-endpoint" value="${esc(settings.geminiEndpoint)}" style="width:100%;min-width:0;max-width:100%;" />
           </div>
         </div>
         <div>
@@ -2223,11 +2223,11 @@ async function renderWorkshop(main) {
         </div>
         <div class="row-wrap">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-export-json">📄 ${esc(t('workshop.exportJson'))}</button>
-          <button type="button" class="btn btn-brass btn-sm" id="btn-export-elib">🔐 ${esc(t('workshop.exportEncrypted'))}</button>
+          <button type="button" class="btn btn-brass btn-sm" id="btn-export-plib">🔐 ${esc(t('workshop.exportEncrypted'))}</button>
         </div>
         <div class="field">
           <label>${esc(t('workshop.importBackup'))}</label>
-          <input class="input" type="file" id="ws-import-file" accept=".json,.elib,application/json" />
+          <input class="input" type="file" id="ws-import-file" accept=".json,.plib,.elib,application/json" />
         </div>
       </div>
 
@@ -2314,11 +2314,11 @@ async function renderWorkshop(main) {
     }
   });
 
-  main.querySelector('#btn-export-elib')?.addEventListener('click', () => {
+  main.querySelector('#btn-export-plib')?.addEventListener('click', () => {
     openModal(
       t('workshop.exportEncrypted'),
       `
-        <form id="elib-pass-form" class="stack-md">
+        <form id="plib-pass-form" class="stack-md">
           <div class="field">
             <label>${esc(t('workshop.encryptPassword'))} (min 4 chars)</label>
             <input class="input" type="password" name="password" minlength="4" required />
@@ -2327,7 +2327,7 @@ async function renderWorkshop(main) {
         </form>
       `,
       (body) => {
-        body.querySelector('#elib-pass-form')?.addEventListener('submit', async (e) => {
+        body.querySelector('#plib-pass-form')?.addEventListener('submit', async (e) => {
           e.preventDefault();
           const pass = new FormData(e.target).get('password');
           try {
