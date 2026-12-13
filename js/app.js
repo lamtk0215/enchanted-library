@@ -36,8 +36,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.37';
-const APP_UPDATED_AT = '2026-12-13 11:50';
+const APP_VERSION = '1.0.38';
+const APP_UPDATED_AT = '2026-12-13 12:00';
 
 const state = {
   libraryFormat: 'all',
@@ -1085,7 +1085,8 @@ async function openBookFormModal({ book = null, prefill = {} } = {}) {
         </div>
         <div class="field">
           <label>${esc(t('book.title'))} *</label>
-          <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '輸入書名（可直接點選輸入框並按 iPhone 鍵盤右下角 🎙️ 語音輸入）' : 'Enter title (tap input and use iPhone keyboard 🎙️ dictation)')}" required />
+          <input class="input" id="bf-title" name="title" value="${esc(data.title || '')}" placeholder="${esc(lang === 'zh-HK' ? '請輸入完整書名...' : 'Enter full book title...')}" required />
+          <div style="font-size:0.75rem;color:var(--text-muted);line-height:1.4;margin-top:4px;">${lang === 'zh-HK' ? '💡 小貼士：點選輸入框後，可按鍵盤右下角 🎙️ 進行語音輸入' : '💡 Tip: Tap the input box and press 🎙️ on your keyboard for voice dictation'}</div>
           <div id="bf-title-suggestions"></div>
           <div class="row-wrap" style="margin-top:4px;">
             <button type="button" class="btn btn-brass btn-sm" id="btn-online-autofill">
