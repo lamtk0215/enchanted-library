@@ -33,8 +33,8 @@ import {
   restoreBackupPayload
 } from './backup.js';
 
-const APP_VERSION = '1.0.30';
-const APP_UPDATED_AT = '2026-12-13 11:00';
+const APP_VERSION = '1.0.31';
+const APP_UPDATED_AT = '2026-12-13 11:07';
 
 const state = {
   libraryFormat: 'all',
@@ -2736,20 +2736,30 @@ async function registerServiceWorker() {
 
 async function boot() {
   await initDatabase();
-  const recoveredCount = await migrateLegacyDataIfEmpty();
+
+  // One-time clean slate reset requested by user (runs once per browser/PWA container)
+  const ONE_TIME_RESET_KEY = 'pocket_library_clean_slate_v1_0_31';
+  if (typeof localStorage !== 'undefined' && localStorage.getItem(ONE_TIME_RESET_KEY) !== '1') {
+    await clearAllLibraryData();
+    clearThumbnailCache();
+    localStorage.setItem(ONE_TIME_RESET_KEY, '1');
+  } else {
+    const recoveredCount = await migrateLegacyDataIfEmpty();
+    if (recoveredCount > 0) {
+      showToast(
+        getLang() === 'zh-HK'
+          ? `已成功恢復 ${recoveredCount} 本舊藏書`
+          : `Successfully recovered ${recoveredCount} book(s) from legacy storage`,
+        'success'
+      );
+    }
+  }
+
   const settings = await getAllSettings();
   applyMotionPreferences(settings);
   document.documentElement.lang = getLang();
   updateChromeText();
   updateOfflineBanner();
-  if (recoveredCount > 0) {
-    showToast(
-      getLang() === 'zh-HK'
-        ? `已成功恢復 ${recoveredCount} 本舊藏書`
-        : `Successfully recovered ${recoveredCount} book(s) from legacy storage`,
-      'success'
-    );
-  }
 
   window.addEventListener('online', updateOfflineBanner);
   window.addEventListener('offline', updateOfflineBanner);
